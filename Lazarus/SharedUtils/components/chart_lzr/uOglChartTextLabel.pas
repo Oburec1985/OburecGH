@@ -14,11 +14,16 @@ uses
   Classes, SysUtils, Math, fpjson, uOglChartBaseObj, uOglChartDrawObj, uOglChartAxis, uOglChartTrend, uOglChartFontMng;
 
 type
+  TChartTextAlignment = (ctaLeft, ctaCenter, ctaRight);
+
   { TChartTextLabel }
   // Текстовая метка, поддерживающая привязку к мировым или относительным координатам,
   // автоматический перенос строк (Word Wrap) по ширине и интерактивный ресайз/перенос.
   TChartTextLabel = class(cMoveObj)
   private
+    fEditable, fCommentStyle, fShowFrame, fShowFill: Boolean;
+    fFrameColor, fFillColor: Cardinal;
+    fTextAlignment: TChartTextAlignment;
     fText: string;                       // Текст метки
     fIsWorldX: Boolean;                  // Флаг привязки координаты X к мировым координатам
     fIsWorldY: Boolean;                  // Флаг привязки координаты Y к мировым координатам
@@ -41,6 +46,13 @@ type
     procedure SaveJsonAttributes(AJson: TJSONObject); override;
     procedure LoadJsonAttributes(AJson: TJSONObject); override;
 
+    property CommentStyle: Boolean read fCommentStyle write fCommentStyle;
+    property Editable: Boolean read fEditable write fEditable;
+    property ShowFrame: Boolean read fShowFrame write fShowFrame;
+    property ShowFill: Boolean read fShowFill write fShowFill;
+    property FrameColor: Cardinal read fFrameColor write fFrameColor;
+    property FillColor: Cardinal read fFillColor write fFillColor;
+    property TextAlignment: TChartTextAlignment read fTextAlignment write fTextAlignment;
     property Text: string read fText write fText;
     property IsWorldX: Boolean read fIsWorldX write fIsWorldX;
     property IsWorldY: Boolean read fIsWorldY write fIsWorldY;
@@ -80,6 +92,8 @@ type
 function GetTrendValueAtX(ATrend: cBaseTrend; AX: Double; out AY: Double): Boolean;
 
 implementation
+
+uses uOglChartMappedTrend;
 
 // Простой парсер слов для Word Wrap
 procedure SplitWords(const AText: string; AWords: TStrings);
@@ -122,7 +136,9 @@ begin
   AY := 0.0;
   if not Assigned(ATrend) then Exit;
 
-  if ATrend is cLineSeries then
+  if ATrend is cMappedTrend then
+    Exit(cMappedTrend(ATrend).ValueAtX(AX, AY))
+  else if ATrend is cLineSeries then
   begin
     lLine := cLineSeries(ATrend);
     if lLine.PointCount = 0 then Exit;
@@ -228,6 +244,9 @@ begin
   inherited AssignDefaultProperties;
   Name := 'TextLabel';
   Caption := 'TextLabel';
+  fEditable := True; fCommentStyle := False; fShowFrame := True; fShowFill := True;
+  fFrameColor := $FF000000; fFillColor := $FF80FFFF;
+  fTextAlignment := ctaCenter;
   fText := 'Текстовая метка';
   fIsWorldX := False;
   fIsWorldY := False;
@@ -308,6 +327,11 @@ end;
 procedure TChartTextLabel.SaveJsonAttributes(AJson: TJSONObject);
 begin
   inherited SaveJsonAttributes(AJson);
+  AJson.Add('CommentStyle', fCommentStyle);
+  AJson.Add('Editable', fEditable);
+  AJson.Add('ShowFrame', fShowFrame); AJson.Add('ShowFill', fShowFill);
+  AJson.Add('FrameColor', Int64(fFrameColor)); AJson.Add('FillColor', Int64(fFillColor));
+  AJson.Add('TextAlignment', Ord(fTextAlignment));
   AJson.Add('Text', fText);
   AJson.Add('IsWorldX', fIsWorldX);
   AJson.Add('IsWorldY', fIsWorldY);
@@ -321,6 +345,14 @@ procedure TChartTextLabel.LoadJsonAttributes(AJson: TJSONObject);
 begin
   inherited LoadJsonAttributes(AJson);
   if not Assigned(AJson) then Exit;
+  if AJson.IndexOfName('CommentStyle') <> -1 then fCommentStyle := AJson.Booleans['CommentStyle'];
+  if AJson.IndexOfName('Editable') <> -1 then fEditable := AJson.Booleans['Editable'];
+  if AJson.IndexOfName('ShowFrame') <> -1 then fShowFrame := AJson.Booleans['ShowFrame'];
+  if AJson.IndexOfName('ShowFill') <> -1 then fShowFill := AJson.Booleans['ShowFill'];
+  if AJson.IndexOfName('FrameColor') <> -1 then fFrameColor := Cardinal(AJson.Int64s['FrameColor']);
+  if AJson.IndexOfName('FillColor') <> -1 then fFillColor := Cardinal(AJson.Int64s['FillColor']);
+  if AJson.IndexOfName('TextAlignment') <> -1 then
+    fTextAlignment := TChartTextAlignment(EnsureRange(AJson.Integers['TextAlignment'], 0, 2));
   if AJson.IndexOfName('Text') <> -1 then fText := AJson.Strings['Text'];
   if AJson.IndexOfName('IsWorldX') <> -1 then fIsWorldX := AJson.Booleans['IsWorldX'];
   if AJson.IndexOfName('IsWorldY') <> -1 then fIsWorldY := AJson.Booleans['IsWorldY'];

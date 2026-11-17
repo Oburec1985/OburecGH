@@ -69,6 +69,8 @@ procedure FitPageZoom(APage: TChartPage);
 
 implementation
 
+uses uOglChartMappedTrend;
+
 procedure ClampPageXToPreset(APage: TChartPage);
 var
   lSpan, lPresetSpan: Double;
@@ -358,11 +360,30 @@ var
   lBuff1d: cBuffTrend1d;
   lAxis: TChartAxis;
   lVal: Double;
+  lMinX,lMaxX,lMinY,lMaxY: Double;
   lTextLabel: TChartTextLabel;
 begin
   if not Assigned(AObject) then Exit;
   // 1. Если это линия тренда / ряд точек
-  if AObject is TChartLineSeries then
+  if AObject is cMappedTrend then
+  begin
+    lAxis:=FindParentAxis(cMappedTrend(AObject));
+    if Assigned(lAxis) and cMappedTrend(AObject).Bounds(lMinX,lMaxX,lMinY,lMaxY) then begin
+      lAxisIdx:=GetOrAddAxisBounds(lAxis,ABounds);
+      ABounds[lAxisIdx].MinY:=Min(ABounds[lAxisIdx].MinY,lMinY);
+      ABounds[lAxisIdx].MaxY:=Max(ABounds[lAxisIdx].MaxY,lMaxY);
+      ABounds[lAxisIdx].HasY:=True;
+      if lAxis.UseOwnX then begin
+        ABounds[lAxisIdx].MinX:=Min(ABounds[lAxisIdx].MinX,lMinX);
+        ABounds[lAxisIdx].MaxX:=Max(ABounds[lAxisIdx].MaxX,lMaxX);
+        ABounds[lAxisIdx].HasX:=True;
+      end else begin
+        APageMinX:=Min(APageMinX,lMinX); APageMaxX:=Max(APageMaxX,lMaxX);
+        AHasPageX:=True;
+      end;
+    end;
+  end
+  else if AObject is TChartLineSeries then
   begin
     lLine := TChartLineSeries(AObject);
     lAxis := FindParentAxis(lLine);

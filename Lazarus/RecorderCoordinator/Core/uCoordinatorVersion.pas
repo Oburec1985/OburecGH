@@ -6,7 +6,7 @@ interface
 
 const
   COORDINATOR_APP_NAME = 'RCPanel';
-  COORDINATOR_VERSION = '0.1.35';
+  COORDINATOR_VERSION = '0.1.39';
 
 function CoordinatorWindowCaption: string;
 

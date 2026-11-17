@@ -287,16 +287,50 @@ function TCoordinatorHttpServer.PortAvailable(APort: Word): Boolean;
 var
   lSocket: LongInt;
   lAddress: TInetSockAddr;
+  lReuse: LongInt;
+
+  procedure SocketFailure(const AOperation: string);
+  var
+    lError: Integer;
+  begin
+    lError := SocketError;
+    fLastError := Format('TCP port %d: %s failed: %s (%d)',
+      [APort, AOperation, SysErrorMessage(lError), lError]);
+  end;
 begin
   Result := False;
   lSocket := fpSocket(AF_INET, SOCK_STREAM, 0);
-  if lSocket < 0 then Exit;
+  if lSocket < 0 then
+  begin
+    SocketFailure('socket');
+    Exit;
+  end;
   try
+    { Match TFPCustomHttpServer.SetupSocket: recent closed connections in
+      TIME_WAIT must not prevent a restart. Listen still rejects a live
+      competing listener even on platforms that allow a reused bind. }
+    lReuse := 1;
+    if fpSetSockOpt(lSocket, SOL_SOCKET, SO_REUSEADDR, @lReuse,
+      SizeOf(lReuse)) <> 0 then
+    begin
+      SocketFailure('setsockopt');
+      Exit;
+    end;
     FillChar(lAddress, SizeOf(lAddress), 0);
     lAddress.sin_family := AF_INET;
     lAddress.sin_port := htons(APort);
     lAddress.sin_addr.s_addr := 0;
-    Result := fpBind(lSocket, @lAddress, SizeOf(lAddress)) = 0;
+    if fpBind(lSocket, @lAddress, SizeOf(lAddress)) <> 0 then
+    begin
+      SocketFailure('bind');
+      Exit;
+    end;
+    if fpListen(lSocket, 1) <> 0 then
+    begin
+      SocketFailure('listen');
+      Exit;
+    end;
+    Result := True;
   finally
     CloseSocket(lSocket);
   end;
@@ -349,7 +383,8 @@ begin
   fLastError := '';
   if not PortAvailable(APort) then
   begin
-    fLastError := Format('TCP port %d is already in use', [APort]);
+    if fLastError = '' then
+      fLastError := Format('TCP port %d is already in use', [APort]);
     SharedLogger.Error('HTTP start rejected: ' + fLastError);
     Exit;
   end;

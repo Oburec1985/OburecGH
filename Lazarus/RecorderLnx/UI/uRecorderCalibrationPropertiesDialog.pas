@@ -8,7 +8,7 @@ interface
 uses
   Classes, SysUtils, Math, Forms, Controls, StdCtrls, ComCtrls, Grids, ExtCtrls,
   Graphics, Dialogs, LCLIntf, LCLType,
-  uRecorderTags, uRecorderUnitManager;
+  uRecorderTags, uRecorderUnitManager, uRecorderStrainCalibrationFrame;
 
 type
   TRecorderCalibrationPropertiesDialog = class(TForm)
@@ -48,9 +48,11 @@ type
     pan3: TPanel;
     pnButtons: TPanel;
     pnScale: TPanel;
+    sbStrain: TScrollBox;
     tsCommon: TTabSheet;
     tsData: TTabSheet;
     tsGraph: TTabSheet;
+    tsStrain: TTabSheet;
     procedure btnAddPointClick(Sender: TObject);
     procedure btnApplyClick(Sender: TObject);
     procedure btnDeletePointClick(Sender: TObject);
@@ -72,10 +74,12 @@ type
     fUnitNames: TStringList;
     fDisplayedUnitIn: string;
     fDisplayedUnitOut: string;
+    fStrainEditor: TRecorderStrainCalibrationFrame;
+    fStrainLoaded: Boolean;
     function ComboCalibrationKind: TRecorderCalibrationKind;
     function CanonicalUnit(const AUnitName: string): string;
     function ReadFloat(const AText: string; out AValue: Double): Boolean;
-    procedure ApplyToCalibration;
+    function ApplyToCalibration: Boolean;
     procedure LoadFromCalibration;
     procedure FilterUnitCombo(ACombo: TComboBox);
     procedure ConvertDisplayedInputUnit(const ANewUnit: string);
@@ -91,13 +95,15 @@ type
     procedure EditCalibration(ACalibration: TRecorderCalibration);
     procedure EmbedIn(AParent: TWinControl;
       ACalibration: TRecorderCalibration);
-    procedure ApplyChanges;
+    function ApplyChanges: Boolean;
   end;
 
 function ShowRecorderCalibrationPropertiesDialog(AOwner: TComponent;
   ACalibration: TRecorderCalibration): Boolean;
 
 implementation
+
+uses uRecorderStrainCalibration;
 
 {$R *.lfm}
 
@@ -110,6 +116,8 @@ begin
   cbType.Items.AddObject('Прямая k*x+b', TObject(PtrInt(Ord(rckLinear))));
   cbType.Items.AddObject('Кусочно-линейная интерполяция', TObject(PtrInt(Ord(rckPiecewiseLinear))));
   cbType.Items.AddObject('Полином', TObject(PtrInt(Ord(rckPolynomial))));
+  cbType.Items.AddObject('Тензометрическая ГХ', TObject(PtrInt(Ord(rckStrain))));
+  tsStrain.TabVisible := False;
   gridProps.ColCount := 2;
   gridProps.RowCount := 2;
   gridProps.FixedRows := 1;
@@ -173,6 +181,7 @@ procedure TRecorderCalibrationPropertiesDialog.EditCalibration(
   ACalibration: TRecorderCalibration);
 begin
   fCalibration := ACalibration;
+  fStrainLoaded := False;
   LoadFromCalibration;
   UpdateSourceFileControls;
 end;
@@ -189,9 +198,9 @@ begin
   Show;
 end;
 
-procedure TRecorderCalibrationPropertiesDialog.ApplyChanges;
+function TRecorderCalibrationPropertiesDialog.ApplyChanges: Boolean;
 begin
-  ApplyToCalibration;
+  Result := ApplyToCalibration;
 end;
 
 procedure TRecorderCalibrationPropertiesDialog.LoadFromCalibration;
@@ -239,16 +248,35 @@ begin
   UpdateUnitPresentation;
 end;
 
-procedure TRecorderCalibrationPropertiesDialog.ApplyToCalibration;
+function TRecorderCalibrationPropertiesDialog.ApplyToCalibration: Boolean;
 var
   I: Integer;
   lX: Double;
   lY: Double;
   lScale: Double;
   lKind: TRecorderCalibrationKind;
+  lError: string;
 begin
+  Result := False;
   if fCalibration = nil then
     Exit;
+  if ComboCalibrationKind = rckStrain then
+  begin
+    pcMain.ActivePage := tsStrain;
+    lError := 'Редактор тензометрической ГХ не загружен.';
+    if (fStrainEditor = nil) or
+      not fStrainEditor.TryApply(fCalibration, lError) then
+    begin
+      MessageDlg('Тензометрическая ГХ', lError, mtError, [mbOK], 0);
+      Exit;
+    end;
+    fCalibration.Description := Trim(edDescription.Text);
+    edName.Text := fCalibration.Name;
+    edUnitIn.Text := fCalibration.UnitIn;
+    edUnitOut.Text := fCalibration.UnitOut;
+    Result := True;
+    Exit;
+  end;
   ConvertDisplayedInputUnit(CanonicalUnit(edUnitIn.Text));
   ConvertDisplayedOutputUnit(CanonicalUnit(edUnitOut.Text));
   fCalibration.Name := Trim(edName.Text);
@@ -268,6 +296,7 @@ begin
     if ReadFloat(gridPoints.Cells[1, I], lX) and
       ReadFloat(gridPoints.Cells[2, I], lY) then
       fCalibration.AddPoint(lX, lY);
+  Result := True;
 end;
 
 procedure TRecorderCalibrationPropertiesDialog.RenumberPoints;
@@ -315,13 +344,31 @@ var
 begin
   lKind := ComboCalibrationKind;
   lFormulaMode := lKind in [rckScale, rckLinear];
+  tsStrain.TabVisible := lKind = rckStrain;
+  edName.Enabled := lKind <> rckStrain;
+  edUnitIn.Enabled := lKind <> rckStrain;
+  edUnitOut.Enabled := lKind <> rckStrain;
+  if (lKind = rckStrain) and (fCalibration <> nil) then
+  begin
+    if fStrainEditor = nil then
+    begin
+      fStrainEditor := TRecorderStrainCalibrationFrame.Create(Self);
+      fStrainEditor.Parent := sbStrain;
+      fStrainEditor.Align := alTop;
+    end;
+    if not fStrainLoaded then
+    begin
+      fStrainEditor.LoadCalibration(fCalibration);
+      fStrainLoaded := True;
+    end;
+  end;
   cbExtrapolation.Visible := lKind = rckPiecewiseLinear;
   cbExtrapolation.Enabled := cbExtrapolation.Visible;
   if not cbExtrapolation.Visible then
     cbExtrapolation.Checked := False;
-  gridPoints.Visible := not lFormulaMode;
-  btnAddPoint.Visible := not lFormulaMode;
-  btnDeletePoint.Visible := not lFormulaMode;
+  gridPoints.Visible := not lFormulaMode and (lKind <> rckStrain);
+  btnAddPoint.Visible := gridPoints.Visible;
+  btnDeletePoint.Visible := gridPoints.Visible;
   pnScale.Visible := lFormulaMode;
   lbOffset.Visible := lKind = rckLinear;
   edOffset.Visible := lKind = rckLinear;
@@ -561,6 +608,8 @@ var
   lPoint: TRecorderCalibrationPoint;
   lMinX, lMaxX, lMinY, lMaxY: Double;
   lX, lY: Integer;
+  lStrainConfig: TRecorderStrainConfig;
+  lStartX, lEndX: Double;
 
   function GraphX(AValue: Double): Integer;
   begin
@@ -595,10 +644,22 @@ begin
   lMaxX := -MaxDouble;
   lMinY := MaxDouble;
   lMaxY := -MaxDouble;
-  if fCalibration.Kind in [rckScale, rckLinear] then
+  lStartX := -1;
+  lEndX := 1;
+  if fCalibration.Kind = rckStrain then
   begin
-    IncludePoint(-1, -fCalibration.Scale + fCalibration.Offset);
-    IncludePoint(1, fCalibration.Scale + fCalibration.Offset);
+    lStrainConfig := TRecorderStrainConfig.Create;
+    try
+      lStrainConfig.Load(fCalibration.ModuleData);
+      RecorderStrainInputRange(lStrainConfig, lStartX, lEndX);
+    finally
+      lStrainConfig.Free;
+    end;
+  end;
+  if fCalibration.Kind in [rckScale, rckLinear, rckStrain] then
+  begin
+    IncludePoint(lStartX, fCalibration.Transform(lStartX));
+    IncludePoint(lEndX, fCalibration.Transform(lEndX));
   end
   else
     for I := 0 to fCalibration.PointCount - 1 do
@@ -643,12 +704,12 @@ begin
 
   pbGraph.Canvas.Pen.Color := clBlue;
   pbGraph.Canvas.Pen.Width := 2;
-  if fCalibration.Kind in [rckScale, rckLinear] then
+  if fCalibration.Kind in [rckScale, rckLinear, rckStrain] then
   begin
-    pbGraph.Canvas.MoveTo(GraphX(-1),
-      GraphY(-fCalibration.Scale + fCalibration.Offset));
-    pbGraph.Canvas.LineTo(GraphX(1),
-      GraphY(fCalibration.Scale + fCalibration.Offset));
+    pbGraph.Canvas.MoveTo(GraphX(lStartX),
+      GraphY(fCalibration.Transform(lStartX)));
+    pbGraph.Canvas.LineTo(GraphX(lEndX),
+      GraphY(fCalibration.Transform(lEndX)));
   end
   else if fCalibration.PointCount > 0 then
   begin
@@ -683,20 +744,24 @@ end;
 
 procedure TRecorderCalibrationPropertiesDialog.btnApplyClick(Sender: TObject);
 begin
-  ApplyToCalibration;
+  if not ApplyToCalibration then Exit;
   LoadFromCalibration;
   pbGraph.Invalidate;
 end;
 
 procedure TRecorderCalibrationPropertiesDialog.btnOkClick(Sender: TObject);
 begin
-  ApplyToCalibration;
+  if not ApplyToCalibration then Exit;
   ModalResult := mrOk;
 end;
 
 procedure TRecorderCalibrationPropertiesDialog.cbTypeChange(Sender: TObject);
 begin
   UpdateTypeControls;
+  if ComboCalibrationKind = rckStrain then
+    pcMain.ActivePage := tsStrain
+  else if pcMain.ActivePage = tsStrain then
+    pcMain.ActivePage := tsCommon;
 end;
 
 procedure TRecorderCalibrationPropertiesDialog.edScaleChange(Sender: TObject);

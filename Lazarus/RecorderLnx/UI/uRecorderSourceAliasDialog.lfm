@@ -1,0 +1,76 @@
+object RecorderSourceAliasDialog: TRecorderSourceAliasDialog
+  Left = 400
+  Height = 198
+  Top = 240
+  Width = 530
+  BorderStyle = bsDialog
+  Caption = 'Алиас источника данных'
+  ClientHeight = 198
+  ClientWidth = 530
+  Position = poOwnerFormCenter
+  OnShow = FormShow
+  object lbSource: TLabel
+    Left = 16
+    Height = 17
+    Top = 12
+    Width = 113
+    Caption = 'Источник данных:'
+    FocusControl = edSource
+  end
+  object edSource: TEdit
+    Left = 16
+    Height = 26
+    Top = 33
+    Width = 498
+    Anchors = [akTop, akLeft, akRight]
+    ReadOnly = True
+    TabStop = False
+    TabOrder = 1
+  end
+  object lbAlias: TLabel
+    Left = 16
+    Height = 17
+    Top = 70
+    Width = 46
+    Caption = 'Алиас:'
+    FocusControl = edAlias
+  end
+  object edAlias: TEdit
+    Left = 16
+    Height = 26
+    Top = 91
+    Width = 498
+    Anchors = [akTop, akLeft, akRight]
+    TabOrder = 0
+  end
+  object lbDefault: TLabel
+    Left = 16
+    Height = 17
+    Top = 123
+    Width = 498
+    Anchors = [akTop, akLeft, akRight]
+    Caption = 'Пустой алиас — автоматическое обозначение источника.'
+  end
+  object btnOk: TButton
+    Left = 294
+    Height = 30
+    Top = 154
+    Width = 106
+    Anchors = [akRight, akBottom]
+    Caption = 'Сохранить'
+    Default = True
+    ModalResult = 1
+    TabOrder = 2
+  end
+  object btnCancel: TButton
+    Left = 408
+    Height = 30
+    Top = 154
+    Width = 106
+    Anchors = [akRight, akBottom]
+    Cancel = True
+    Caption = 'Отмена'
+    ModalResult = 2
+    TabOrder = 3
+  end
+end

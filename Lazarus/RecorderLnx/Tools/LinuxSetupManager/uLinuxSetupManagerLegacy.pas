@@ -19,7 +19,7 @@ const
   CRegistry = '/etc/recorderlnx/network-shares.d';
   CMountRoot = '/home/user/Сеть/MeraFiles';
   CCredentials = '/etc/samba/kip-obmen.credentials';
-  CWolService = '/etc/systemd/system/recorderlnx-wol.service';
+  CWolHelper = '/usr/local/sbin/recorderlnx-configure-wol';
   CSmbSettings = '/etc/recorderlnx/smb-server.conf';
 
 function PublishedUsers(out AUser, AError: string): Boolean;
@@ -180,10 +180,26 @@ function AssociateMera(const Args: TStrings; out Output: string): Integer;
 var UserName, HomeDir: string;
 begin
   Result := 1;
-  if Args.Count <> 0 then begin Output := 'associate-mera не принимает аргументы.'; Exit; end;
+  if (Args.Count > 1) or ((Args.Count = 1) and
+    not SameText(Args[0], 'signalstudio')) then
+  begin Output := 'associate-mera [signalstudio]'; Exit; end;
   if not FileExists('/opt/mera/RecorderLnx/LinuxSetupManager') then
   begin Output := 'LinuxSetupManager не установлен в /opt/mera/RecorderLnx.'; Exit; end;
   if not UserInfo(UserName, HomeDir, Output) then Exit;
+  if Args.Count = 1 then begin
+    if not FileExists('/opt/mera/SignalStudio/SignalStudio') then
+    begin Output := 'SignalStudio не найден в /opt/mera/SignalStudio.'; Exit; end;
+    if not InstallAssociation('mera', 'application/x-mera-measurement',
+      'recorderlnx-signalstudio.desktop', 'SignalStudio', 'open-associated ' +
+      DesktopArgument('/opt/mera/SignalStudio/SignalStudio'), Output) then Exit;
+    if not SetMimeDefault(UserName, HomeDir, 'recorderlnx-signalstudio.desktop',
+      'application/x-mera-measurement', Output) then Exit;
+    if not SetMimeDefault(UserName, HomeDir, 'recorderlnx-signalstudio.desktop',
+      'application/x-wine-extension-mera', Output) then Exit;
+    Output := '.mera -> SignalStudio (' + UserName + ')';
+    Result := 0;
+    Exit;
+  end;
   if not InstallAssociation('mera', 'application/x-mera-measurement',
     'recorderlnx-winpos.desktop', 'WinPOS', 'open-mera', Output) then Exit;
   if not SetMimeDefault(UserName, HomeDir, 'recorderlnx-winpos.desktop',
@@ -420,29 +436,23 @@ begin
 end;
 
 function Wol(const Args: TStrings; out Output: string): Integer;
-var Service, Ethtool, Check: string;
 begin
   Result := 1;
-  if Args.Count <> 0 then begin Output := 'Wake-on-LAN не принимает аргументы.'; Exit; end;
-  if not DirectoryExists('/sys/class/net/enp3s0') then
-  begin Output := 'Интерфейс enp3s0 не найден.'; Exit; end;
-  if not NeedRun('which', ['ethtool'], Ethtool) then
-  begin Output := 'Не установлен ethtool.'; Exit; end;
-  Ethtool := Trim(Ethtool);
-  if not NeedRun(Ethtool, ['-s', 'enp3s0', 'wol', 'g'], Output) then Exit;
-  Service := '[Unit]' + LineEnding +
-    'Description=Enable Wake-on-LAN for RecorderLnx host' + LineEnding +
-    'After=network.target' + LineEnding + LineEnding +
-    '[Service]' + LineEnding + 'Type=oneshot' + LineEnding +
-    'ExecStart=' + Ethtool + ' -s enp3s0 wol g' + LineEnding +
-    'RemainAfterExit=yes' + LineEnding + LineEnding +
-    '[Install]' + LineEnding + 'WantedBy=multi-user.target' + LineEnding;
-  if not SaveSystemFile(CWolService, Service, Output) then Exit;
-  if not NeedRun('systemctl', ['daemon-reload'], Output) then Exit;
-  if not NeedRun('systemctl', ['enable', 'recorderlnx-wol.service'], Output) then Exit;
-  if not NeedRun('systemctl', ['restart', 'recorderlnx-wol.service'], Output) then Exit;
-  if not NeedRun(Ethtool, ['enp3s0'], Check) then begin Output := Check; Exit; end;
-  Output := Check;
+  if not FileExists(CWolHelper) then
+  begin Output := 'Не найден системный помощник Wake-on-LAN. Переустановите программу.'; Exit; end;
+  if Args.Count = 0 then
+  begin
+    if not NeedRun(CWolHelper, [], Output) then Exit;
+  end
+  else if (Args.Count = 2) and (Args[0] = '--interface') then
+  begin
+    if not NeedRun(CWolHelper, ['--interface', Args[1]], Output) then Exit;
+  end
+  else
+  begin
+    Output := 'Использование: wol [--interface ИМЯ]';
+    Exit;
+  end;
   Result := 0;
 end;
 

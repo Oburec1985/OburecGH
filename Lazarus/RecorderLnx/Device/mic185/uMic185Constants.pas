@@ -49,8 +49,10 @@ const
   CMic185DefaultChnCommutUs = 150;
   CMic185DefaultBlnPortionLength = 30;
   CMic185DefaultHardBalance = 8192;
+  { Existing MIC185 balance model: signed ADC half-range 32768,
+    DAC half-range 8192. Physical ratio must be verified on the module. }
+  CMic185AdcCodesPerDacStep = 4.0;
   CMic185HardBalanceDacMax = 16384;
-  CMic185HardBalanceRangeMv = 100.0;
   CMic185SoftBalanceMaxCode = 32767;
   CMic185DefaultAveragePointCount = 7;
   { MIC185V2 CalcStartOffset timing constants from the original driver. }

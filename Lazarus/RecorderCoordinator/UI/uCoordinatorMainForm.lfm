@@ -414,6 +414,7 @@ object CoordinatorMainForm: TCoordinatorMainForm
           Top = 40
           Width = 248
           TabOrder = 6
+          OnChange = edtDatabaseHostChange
         end
         object btnSetDatabaseForAll: TButton
           Left = 416
@@ -423,6 +424,16 @@ object CoordinatorMainForm: TCoordinatorMainForm
           Caption = 'Установить всем путь к базе'
           TabOrder = 7
           OnClick = btnSetDatabaseForAllClick
+        end
+        object lblDatabaseStatus: TLabel
+          Left = 676
+          Height = 15
+          Top = 48
+          Width = 285
+          AutoSize = False
+          Caption = 'База: ожидание'
+          ParentShowHint = False
+          ShowHint = True
         end
         object lblHostName: TLabel
           Left = 8

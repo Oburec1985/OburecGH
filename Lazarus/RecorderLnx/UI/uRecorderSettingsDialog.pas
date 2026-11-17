@@ -69,6 +69,7 @@ type
     cbHideInactiveSelectedChannels: TCheckBox;
     cbOnlyVirtualSelectedChannels: TCheckBox;
     cbFilterChannelUnits: TCheckBox;
+    cbFilterSourceUnits: TCheckBox;
     cmbChannelUnitCategory: TComboBox;
     pnCreateVirtualTag: TPanel;
     btnCreateVirtualTag: TBitBtn;
@@ -216,6 +217,7 @@ type
     procedure fHardwareTreeEdited(Sender: TObject; Node: TTreeNode;
       var S: string);
     procedure HardwareRenameAliasClick(Sender: TObject);
+    procedure HardwareAliasPopup(Sender: TObject);
     procedure fAlgorithmsTreeKeyDown(Sender: TObject; var Key: Word;
       Shift: TShiftState);
     procedure fCfgKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -265,6 +267,7 @@ type
     procedure SelectedChannelsFilterChanged(Sender: TObject);
     procedure RefreshChannelUnitCategories;
     function ChannelPassesUnitFilter(ATag: TRecorderTag): Boolean;
+    procedure ChannelFilterCategories(ATag: TRecorderTag; AItems: TStrings);
     procedure SelectedChannelsFilterClearClick(Sender: TObject);
     procedure GridPaint(Sender: TObject);
     procedure InitializeChannelExchangeButtons;
@@ -451,10 +454,11 @@ function RecorderSettingsDialogDebugEditMic185(AOwner: TComponent;
 implementation
 
 uses
-  StrUtils, ssockets, Process, uRecorderUnitManager,
+  StrUtils, ssockets, Process, uRecorderUnitManager, uRecorderDataSources,
+  uRecorderCalibrationRange,
   uRecorderTachoAlgorithmFrame, uRecorderPhaseAlgorithmFrame,
   uRecorderCounterAlgorithmFrame, uRecorderArithmeticAlgorithmFrame,
-  uSharedAsync,
+  uSharedAsync, uRecorderSourceAliasDialog,
   uRecorderConfiguredDataSources, uRecorderConfiguredSourceEditor,
   uRecorderMic140DataSource, uRecorderMic140DeviceConfig,
   uRecorderMic140StreamTypes,
@@ -971,6 +975,7 @@ begin
   if cbOnlyVirtualSelectedChannels <> nil then
     cbOnlyVirtualSelectedChannels.OnChange := @SelectedChannelsFilterChanged;
   cbFilterChannelUnits.OnChange := @SelectedChannelsFilterChanged;
+  cbFilterSourceUnits.OnChange := @SelectedChannelsFilterChanged;
   cmbChannelUnitCategory.OnChange := @SelectedChannelsFilterChanged;
   if btnChannelImport <> nil then
     btnChannelImport.OnClick := @btnChannelImportClick;
@@ -5412,7 +5417,7 @@ begin
 
   if fSelectedChannelsGrid <> nil then
   begin
-    fSelectedChannelsGrid.ColCount := 10;
+    fSelectedChannelsGrid.ColCount := 11;
     fSelectedChannelsGrid.FixedRows := 1;
     fSelectedChannelsGrid.RowCount := 2;
     fSelectedChannelsGrid.ColWidths[0] := 20;
@@ -5426,6 +5431,8 @@ begin
     fSelectedChannelsGrid.Cells[7, 0] := 'Группа';
     fSelectedChannelsGrid.Cells[8, 0] := 'Информация';
     fSelectedChannelsGrid.Cells[9, 0] := 'ID';
+    fSelectedChannelsGrid.ColWidths[10] := 150;
+    fSelectedChannelsGrid.Cells[10, 0] := 'Диапазон измерения';
     fSelectedChannelsGrid.Cells[0, 1] := '';
     fSelectedChannelsGrid.Cells[1, 1] := '';
     fSelectedChannelsGrid.Cells[2, 1] := '';
@@ -5436,6 +5443,7 @@ begin
     fSelectedChannelsGrid.Cells[7, 1] := '';
     fSelectedChannelsGrid.Cells[8, 1] := '';
     fSelectedChannelsGrid.Cells[9, 1] := '';
+    fSelectedChannelsGrid.Cells[10, 1] := '';
   end;
 end;
 
@@ -5449,6 +5457,26 @@ var
   lSignal: TMeraSignalInfo;
   lTag: TRecorderTag;
   lFilterText: string;
+  lRangeMin, lRangeMax: Double;
+
+  function ChannelCalibrationText(ATag: TRecorderTag): string;
+  var
+    J: Integer;
+    lStep: string;
+  begin
+    Result := '';
+    for J := 0 to ATag.CalibrationNames.Count - 1 do
+    begin
+      lStep := ATag.CalibrationNames[J];
+      if not RecorderCalibrationStepEnabled(ATag.CalibrationNames, J) then
+        lStep := lStep + ' (выкл.)';
+      if Result <> '' then Result := Result + ' → ';
+      Result := Result + lStep;
+    end;
+    if Result = '' then Result := '-'
+    else if not ATag.ChannelCalibrationEnabled then
+      Result := Result + ' (цепочка выкл.)';
+  end;
 
   function SelectedTagPassesFilter(ATag: TRecorderTag): Boolean;
   var
@@ -5565,11 +5593,18 @@ begin
         fSelectedChannelsGrid.Cells[2, lRow] := lTag.Address;
         fSelectedChannelsGrid.Cells[3, lRow] := lTag.ModuleType;
         fSelectedChannelsGrid.Cells[4, lRow] := FormatFloat('0.######', lTag.PollFrequencyHz);
-        fSelectedChannelsGrid.Cells[5, lRow] := lTag.UnitName;
-        fSelectedChannelsGrid.Cells[6, lRow] := '-';
+        fSelectedChannelsGrid.Cells[5, lRow] := lTag.GetUnits;
+        fSelectedChannelsGrid.Cells[6, lRow] := ChannelCalibrationText(lTag);
         fSelectedChannelsGrid.Cells[7, lRow] := EffectiveTagGroupPath(lTag);
         fSelectedChannelsGrid.Cells[8, lRow] := lTag.Description;
         fSelectedChannelsGrid.Cells[9, lRow] := IntToStr(lTag.Id);
+        if RecorderTryMeasurementRange(fRecorder.TagRegistry, lTag,
+          lRangeMin, lRangeMax) then
+          fSelectedChannelsGrid.Cells[10, lRow] :=
+            FloatToStrF(lRangeMin, ffGeneral, 8, 0) + ' ... ' +
+            FloatToStrF(lRangeMax, ffGeneral, 8, 0)
+        else
+          fSelectedChannelsGrid.Cells[10, lRow] := '-';
         Inc(lRow);
       end;
     finally
@@ -5604,6 +5639,7 @@ begin
   if fHardwareTree.PopupMenu = nil then
   begin
     lPopup := TPopupMenu.Create(Self);
+    lPopup.OnPopup := @HardwareAliasPopup;
 
     lItem := TMenuItem.Create(lPopup);
     lItem.Caption := 'Включить / выключить источник';
@@ -7727,19 +7763,23 @@ end;
 
 procedure TRecorderSettingsDialog.RefreshChannelUnitCategories;
 var
-  lCategories: TStringList;
+  lCategories, lTagCategories: TStringList;
   lPrevious: string;
   I, lIndex: Integer;
 begin
   if (fRecorder = nil) or (fRecorder.TagRegistry = nil) then Exit;
   lPrevious := cmbChannelUnitCategory.Text;
   lCategories := TStringList.Create;
+  lTagCategories := TStringList.Create;
   fUpdatingChannelUnitCategories := True;
   try
     lCategories.Sorted := True;
     lCategories.Duplicates := dupIgnore;
     for I := 0 to fRecorder.TagRegistry.TagCount - 1 do
-      lCategories.Add(ChannelUnitCategory(fRecorder.TagRegistry.Tags[I].UnitName));
+    begin
+      ChannelFilterCategories(fRecorder.TagRegistry.Tags[I], lTagCategories);
+      lCategories.AddStrings(lTagCategories);
+    end;
     if cmbChannelUnitCategory.Items.Text <> lCategories.Text then
     begin
       cmbChannelUnitCategory.Items.Assign(lCategories);
@@ -7755,15 +7795,66 @@ begin
     cmbChannelUnitCategory.Enabled := cbFilterChannelUnits.Enabled;
   finally
     fUpdatingChannelUnitCategories := False;
+    lTagCategories.Free;
     lCategories.Free;
   end;
 end;
 
-function TRecorderSettingsDialog.ChannelPassesUnitFilter(ATag: TRecorderTag): Boolean;
+procedure TRecorderSettingsDialog.ChannelFilterCategories(ATag: TRecorderTag;
+  AItems: TStrings);
+var
+  lSource: IRecorderDataSource;
+  lNames: TStringList;
+  lUnit, lCategory: string;
+  I: Integer;
 begin
-  Result := not cbFilterChannelUnits.Checked or
-    (cmbChannelUnitCategory.ItemIndex < 0) or
-    SameText(ChannelUnitCategory(ATag.UnitName), cmbChannelUnitCategory.Text);
+  AItems.Clear;
+  if not cbFilterSourceUnits.Checked then
+  begin
+    AItems.Add(ChannelUnitCategory(ATag.GetUnits));
+    Exit;
+  end;
+  { Match source capabilities, not just its current mode or channel-GX output.
+    Reading this list must never switch the measurement mode. }
+  lNames := TStringList.Create;
+  try
+    lUnit := '';
+    if Supports(ATag.GetSource, IRecorderDataSource, lSource) then
+    begin
+      lSource.GetUnitNames(ATag, lNames);
+      if lNames.Count = 0 then lUnit := lSource.GetUnits(ATag);
+    end;
+    if lNames.Count = 0 then
+    begin
+      if Trim(lUnit) = '' then lUnit := ATag.SourceHardwareOutputUnitName;
+      if Trim(lUnit) = '' then lUnit := ATag.SourceUnitName;
+      if Trim(lUnit) = '' then lUnit := 'б.р.';
+      lNames.Add(lUnit);
+    end;
+    for I := 0 to lNames.Count - 1 do
+    begin
+      if Trim(lNames[I]) = '' then Continue;
+      lCategory := ChannelUnitCategory(lNames[I]);
+      if AItems.IndexOf(lCategory) < 0 then AItems.Add(lCategory);
+    end;
+  finally
+    lNames.Free;
+  end;
+end;
+
+function TRecorderSettingsDialog.ChannelPassesUnitFilter(ATag: TRecorderTag): Boolean;
+var
+  lCategories: TStringList;
+begin
+  if not cbFilterChannelUnits.Checked or
+    (cmbChannelUnitCategory.ItemIndex < 0) then Exit(True);
+  lCategories := TStringList.Create;
+  try
+    ChannelFilterCategories(ATag, lCategories);
+    Result := lCategories.IndexOf(cmbChannelUnitCategory.Text) >= 0;
+  finally
+    lCategories.Free;
+  end;
 end;
 
 procedure TRecorderSettingsDialog.SelectedChannelsFilterChanged(Sender: TObject);
@@ -7812,8 +7903,10 @@ begin
   if lSourceId = '' then Exit;
   lConfig := RecorderConfiguredDataSourcesFind(fRecorder.TagRegistry,
     lSourceId);
-  AllowEdit := (lConfig <> nil) and SameText(lConfig.ModuleType,
-    'PXI MX-248');
+  { The address API supports configured sources except MIC-140, whose
+    address still belongs to its hardware driver. }
+  AllowEdit := (lConfig <> nil) and
+    (Pos('MIC-140', UpperCase(lConfig.ModuleType)) = 0);
 end;
 
 procedure TRecorderSettingsDialog.fHardwareTreeEdited(Sender: TObject;
@@ -7831,7 +7924,7 @@ begin
     Trim(S), lError) then
   begin
     S := lOldAlias;
-    MessageDlg('Алиас MX-248', lError, mtError, [mbOK], 0);
+    MessageDlg('Алиас источника данных', lError, mtError, [mbOK], 0);
     Exit;
   end;
   S := RecorderConfiguredSourceAddress(fRecorder.TagRegistry, lSourceId);
@@ -7844,12 +7937,53 @@ procedure TRecorderSettingsDialog.HardwareRenameAliasClick(Sender: TObject);
 var
   lAllowEdit: Boolean;
   lNode: TTreeNode;
+  lConfig: TRecorderConfiguredDataSource;
+  lAlias, lError, lSourceId: string;
 begin
   if fHardwareTree = nil then Exit;
   lNode := fHardwareTree.Selected;
   lAllowEdit := False;
   fHardwareTreeEditing(fHardwareTree, lNode, lAllowEdit);
-  if lAllowEdit then lNode.EditText;
+  if not lAllowEdit then Exit;
+  lSourceId := RecorderHardwareTreeSourceId(lNode);
+  lConfig := RecorderConfiguredDataSourcesFind(fRecorder.TagRegistry, lSourceId);
+  if lConfig = nil then Exit;
+  if not ShowRecorderSourceAliasDialog(Self, lSourceId,
+    lConfig.SourceAddress, lAlias) then Exit;
+  if lAlias = Trim(lConfig.SourceAddress) then Exit;
+  if not RecorderSetConfiguredSourceAddress(fRecorder.TagRegistry,
+    lSourceId, lAlias, lError) then
+  begin
+    MessageDlg('Алиас источника данных', lError, mtError, [mbOK], 0);
+    Exit;
+  end;
+  fDataSourcesChanged := True;
+  PopulateHardwareTree;
+  lNode := fHardwareTree.Items.GetFirstNode;
+  while lNode <> nil do
+  begin
+    if SameText(RecorderHardwareTreeSourceId(lNode), lSourceId) then
+    begin
+      fHardwareTree.Selected := lNode;
+      Break;
+    end;
+    lNode := lNode.GetNext;
+  end;
+  PopulateChannelGrids;
+  ShowSelectedHardwareSourceAddress;
+end;
+
+procedure TRecorderSettingsDialog.HardwareAliasPopup(Sender: TObject);
+var
+  lAllowEdit: Boolean;
+  lItem: TMenuItem;
+begin
+  if (fHardwareTree = nil) or not (Sender is TPopupMenu) then Exit;
+  lItem := TPopupMenu(Sender).Items.Find('Переименовать алиас');
+  if lItem = nil then Exit;
+  lAllowEdit := False;
+  fHardwareTreeEditing(fHardwareTree, fHardwareTree.Selected, lAllowEdit);
+  lItem.Visible := lAllowEdit;
 end;
 
 initialization

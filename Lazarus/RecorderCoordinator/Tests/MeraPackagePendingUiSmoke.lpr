@@ -30,7 +30,7 @@ end;
 procedure RunSmoke;
 var
   lRoot, lConfigPath, lEntry, lInstance, lActualApp, lRequestedApp,
-    lTempPrefix, lAppDirectory, lCopyEntry: string;
+    lTempPrefix, lAppDirectory, lCopyEntry, lNetworkEntry: string;
   lGuid: TGuid;
   lConfig: TRecorderSqlDbConfig;
   lRepository: TRecorderSqlDbRepository;
@@ -71,6 +71,7 @@ begin
   ForceDirectories(lRoot);
   lEntry := IncludeTrailingPathDelimiter(lRoot) + '0001.mera';
   lCopyEntry := IncludeTrailingPathDelimiter(lRoot) + 'manual-copy.mera';
+  lNetworkEntry := 'smb://test-host/USML/0001/0001.mera';
   lConfigPath := IncludeTrailingPathDelimiter(lRoot) + 'sql-db.ini';
   lConfig := TRecorderSqlDbConfig.Create;
   lRepository := nil;
@@ -105,7 +106,7 @@ begin
     lLocation.FileId := lFile.FileId;
     lLocation.RecorderInstanceId := lInstance;
     lLocation.LocationKind := 'source-local';
-    lLocation.PathKey := lEntry;
+    lLocation.PathKey := lNetworkEntry;
     lLocation.State := 'building';
     lLocation.CreatedAtUtc := Now;
     lRepository.UpsertDataFileLocation(lLocation);
@@ -115,13 +116,15 @@ begin
     lEvent.StartedAtUtc := Now;
     lEvent.DisplayName := 'Pending fixture';
     lDialog := TRecorderMeraEventDialog.CreateDialog(nil, lConfigPath, lEvent);
+    Check(lDialog.rbWinPos.Checked, 'WinPOS must be the default viewer');
+    lDialog.rbSignalStudio.Checked := True;
     lDialog.Show;
     WaitForPackage(lDialog);
     WriteLn('CHECK pending package loaded'); Flush(Output);
     Check(lDialog.grdPackages.Cells[1, 1] = '0001',
       'Pending package did not load: ' + lDialog.lblStatus.Caption);
-    Check(lDialog.grdPackages.Cells[6, 1] = lEntry,
-      'Pending source path was omitted before completion');
+    Check(lDialog.grdPackages.Cells[6, 1] = lNetworkEntry,
+      'Portable source URI was replaced by a workstation mount path');
     Check(Pos('Записывается: 1', lDialog.lblStatus.Caption) > 0,
       'Pending package was not identified as recording');
     Check(Pos('не найден', lDialog.lblStatus.Caption) = 0,
@@ -144,6 +147,8 @@ begin
     lRepository.CompleteMeraRecording(lRecording.Id, 'ready-local', lFile.FileId, '', Now);
     FreeAndNil(lRepository);
     lDialog := TRecorderMeraEventDialog.CreateDialog(nil, lConfigPath, lEvent);
+    Check(lDialog.rbSignalStudio.Checked, 'SignalStudio viewer preference was not restored');
+    lDialog.rbWinPos.Checked := True;
     lDialog.Show;
     WaitForPackage(lDialog);
     WriteLn('CHECK completed package loaded'); Flush(Output);
@@ -162,6 +167,7 @@ begin
     lRepository.UpsertDataFileLocation(lLocation);
     FreeAndNil(lRepository);
     lDialog := TRecorderMeraEventDialog.CreateDialog(nil, lConfigPath, lEvent);
+    Check(lDialog.rbWinPos.Checked, 'WinPOS viewer preference was not restored');
     lDialog.Show;
     WaitForPackage(lDialog);
     WriteLn('CHECK manual copy reopened'); Flush(Output);

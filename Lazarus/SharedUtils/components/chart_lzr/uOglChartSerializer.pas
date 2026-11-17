@@ -40,6 +40,8 @@ type
 
 implementation
 
+uses uOglChartMappedTrend;
+
 const
   // Ключи JSON-объектов
   cJsonType = 'ObjType';
@@ -187,7 +189,9 @@ begin
       if lChildJson.IndexOfName(cJsonType) <> -1 then
       begin
         lTypeStr := lChildJson.Strings[cJsonType];
-        if SameText(lTypeStr, 'cBasePage') or SameText(lTypeStr, 'TChartPage') then
+        if SameText(lTypeStr, 'cMappedTrend') then
+          lChild := cMappedTrend.Create
+        else if SameText(lTypeStr, 'cBasePage') or SameText(lTypeStr, 'TChartPage') then
           lChild := cBasePage.Create
         else if SameText(lTypeStr, 'cAxis') or SameText(lTypeStr, 'TChartAxis') then
           lChild := cAxis.Create
@@ -212,8 +216,13 @@ begin
       ChartLogDebug(Format('JsonToObject child created index=%d child=%s parent=%s', [
         I, ChartPtr(lChild), ChartPtr(AObject)
       ]));
-      JsonToObject(lChildJson, lChild);
-      AObject.AddChild(lChild);
+      try
+        JsonToObject(lChildJson, lChild);
+        AObject.AddChild(lChild);
+        lChild := nil; // ownership transferred to parent
+      finally
+        lChild.Free;
+      end;
     end;
     ChartLogDebug('JsonToObject leave object=' + ChartPtr(AObject));
   except

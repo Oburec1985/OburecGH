@@ -294,6 +294,8 @@ type
     fSourceSteps: array of record
       Calibration: TRecorderCalibration;
       InputScale: Double;
+      PreparedNumeric: Boolean;
+      PreparedScale, PreparedOffset, PreparedQuadratic: Double;
     end;
     fSourceStepCount: Integer;
     fSourceFinalScale: Double;
@@ -795,6 +797,10 @@ type
   end;
 
 { Возвращает короткое обозначение типа оценки (например 'MO') }
+{ Returns a caller-owned, source-adapted draft. Shared library entries and
+  CalibrationNames remain unchanged. Cold configuration/UI use only. }
+function RecorderPrepareTagCalibration(ATag: TRecorderTag;
+  ATemplate: TRecorderCalibration; const AInputUnit: string = ''): TRecorderCalibration;
 function RecorderTagEstimateKindToShortName(AKind: TRecorderTagEstimateKind): string;
 { Возвращает полное имя типа оценки }
 function RecorderTagEstimateKindToName(AKind: TRecorderTagEstimateKind): string;
@@ -861,6 +867,23 @@ const
   CTagThermocoupleInverseIterations = 48;
   CTagAddTraceEnabled = True;
   CCalibrationStepDisabled = PtrInt(1);
+
+function RecorderPrepareTagCalibration(ATag: TRecorderTag;
+  ATemplate: TRecorderCalibration; const AInputUnit: string): TRecorderCalibration;
+var
+  lSource: IRecorderDataSource;
+begin
+  Result := nil;
+  if ATemplate = nil then Exit;
+  Result := ATemplate.Clone;
+  try
+    if (ATag <> nil) and Supports(ATag.GetSource, IRecorderDataSource, lSource) then
+      lSource.PrepareCalibration(ATag, Result, AInputUnit);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
 
 function RecorderCalibrationStepEnabled(ANames: TStrings;
   AIndex: Integer): Boolean;
@@ -2930,6 +2953,8 @@ var
   lSdbKey: string;
   lSourceFileName: string;
   lTag: TRecorderTag;
+  lSources: TInterfaceList;
+  lSource: IRecorderDataSource;
 begin
   Result := False;
   if (ATarget = nil) or (ADraft = nil) then
@@ -2953,6 +2978,8 @@ begin
     ATarget.SourceFileName := lSourceFileName;
   ATarget.Name := lNewName;
 
+  lSources := TInterfaceList.Create;
+  try
   for I := 0 to TagCount - 1 do
   begin
     lTag := Tags[I];
@@ -2965,7 +2992,16 @@ begin
     if SameText(lTag.HardwareCalibrationName, lOldName) then
       lTag.HardwareCalibrationName := lNewName;
     RebuildScales(lTag);
+    if Supports(lTag.GetSource, IRecorderDataSource, lSource) and
+      (lSources.IndexOf(lSource) < 0) then lSources.Add(lSource);
   end;
+  { A current/excitation GX can affect sensor coefficients indirectly, without
+    appearing in CalibrationNames. Publish one fresh plan per source only
+    after every tag's cold scales have been rebuilt. }
+  for I := 0 to lSources.Count - 1 do
+    if Supports(lSources[I], IRecorderDataSource, lSource) then
+      lSource.RefreshRuntimeTransforms;
+  finally lSources.Free; end;
   Result := True;
 end;
 
@@ -3057,7 +3093,7 @@ end;
 procedure TRecorderTagRegistry.RebuildSourceScales(ATag: TRecorderTag);
 var
   I: Integer;
-  lCalibration: TRecorderCalibration;
+  lCalibration, lPrepared: TRecorderCalibration;
   lUnit, lResultUnit: string;
   lFactor: Double;
 begin
@@ -3083,22 +3119,38 @@ begin
         ATag.fSourceTransformError := 'Calibration not found: ' + ATag.CalibrationNames[I];
         Break;
       end;
+      lPrepared := RecorderPrepareTagCalibration(ATag, lCalibration, lUnit);
+      try
       lFactor := 1;
-      if (Trim(lCalibration.UnitIn) <> '') and
-        not SameText(lUnit, lCalibration.UnitIn) and
-        not RecorderUnitManager.TryGetConversionFactor(lUnit, lCalibration.UnitIn, lFactor) then
+      if (Trim(lPrepared.UnitIn) <> '') and
+        not SameText(lUnit, lPrepared.UnitIn) and
+        not RecorderUnitManager.TryGetConversionFactor(lUnit, lPrepared.UnitIn, lFactor) then
       begin
         ATag.AddCalibrationWarning('Incompatible calibration units: ' +
-          lUnit + ' -> ' + lCalibration.UnitIn);
+          lUnit + ' -> ' + lPrepared.UnitIn);
         lFactor := 1;
       end;
       ATag.fSourceSteps[ATag.fSourceStepCount].Calibration := lCalibration;
       ATag.fSourceSteps[ATag.fSourceStepCount].InputScale := lFactor;
+      ATag.fSourceSteps[ATag.fSourceStepCount].PreparedNumeric :=
+        lPrepared.Kind in [rckScale, rckLinear, rckStrain];
+      ATag.fSourceSteps[ATag.fSourceStepCount].PreparedScale := lPrepared.Scale;
+      ATag.fSourceSteps[ATag.fSourceStepCount].PreparedOffset := 0;
+      ATag.fSourceSteps[ATag.fSourceStepCount].PreparedQuadratic := 0;
+      if lPrepared.Kind = rckLinear then
+        ATag.fSourceSteps[ATag.fSourceStepCount].PreparedOffset := lPrepared.Offset;
+      if lPrepared.Kind = rckStrain then
+      begin
+        ATag.fSourceSteps[ATag.fSourceStepCount].PreparedScale := lPrepared.K1;
+        ATag.fSourceSteps[ATag.fSourceStepCount].PreparedOffset := lPrepared.Offset;
+        ATag.fSourceSteps[ATag.fSourceStepCount].PreparedQuadratic := lPrepared.K2;
+      end;
       Inc(ATag.fSourceStepCount);
-      if lCalibration.Kind = rckScale then
-        ATag.fResultScale := ATag.fResultScale * lFactor * lCalibration.Scale
+      if lPrepared.Kind = rckScale then
+        ATag.fResultScale := ATag.fResultScale * lFactor * lPrepared.Scale
       else ATag.fCalibrationScaleLinear := False;
-      if Trim(lCalibration.UnitOut) <> '' then lUnit := Trim(lCalibration.UnitOut);
+      if Trim(lPrepared.UnitOut) <> '' then lUnit := Trim(lPrepared.UnitOut);
+      finally lPrepared.Free; end;
     end;
   lResultUnit := lUnit;
   if ATag.AutoUnit then
@@ -3145,8 +3197,16 @@ begin
   Result := AValue;
   CaptureCalibrationValue(ATag, Result);
   for I := 0 to ATag.fSourceStepCount - 1 do
-    Result := ATag.fSourceSteps[I].Calibration.Transform(
-      Result * ATag.fSourceSteps[I].InputScale);
+    if ATag.fSourceSteps[I].PreparedNumeric then
+    begin
+      Result := Result * ATag.fSourceSteps[I].InputScale;
+      Result := ATag.fSourceSteps[I].PreparedOffset +
+        Result * ATag.fSourceSteps[I].PreparedScale +
+        ATag.fSourceSteps[I].PreparedQuadratic * Result * Result;
+    end
+    else
+      Result := ATag.fSourceSteps[I].Calibration.Transform(
+        Result * ATag.fSourceSteps[I].InputScale);
   Result := Result * ATag.fSourceFinalScale;
 end;
 
@@ -3172,7 +3232,7 @@ end;
 procedure TRecorderTagRegistry.RebuildScales(ATag: TRecorderTag);
 var
   I: Integer;
-  lCalibration: TRecorderCalibration;
+  lCalibration, lPrepared: TRecorderCalibration;
   lConversion: Double;
   lCurrentUnit: string;
   lResultUnit: string;
@@ -3249,13 +3309,29 @@ begin
         ATag.fSourceTransformError := 'Calibration not found: ' + ATag.CalibrationNames[I];
         Break;
       end;
-      TryInputConversion(lCalibration, lConversion);
+      lPrepared := RecorderPrepareTagCalibration(ATag, lCalibration, lCurrentUnit);
+      try
+      TryInputConversion(lPrepared, lConversion);
       ATag.fSourceSteps[ATag.fSourceStepCount].Calibration := lCalibration;
       ATag.fSourceSteps[ATag.fSourceStepCount].InputScale := lConversion;
+      ATag.fSourceSteps[ATag.fSourceStepCount].PreparedNumeric :=
+        lPrepared.Kind in [rckScale, rckLinear, rckStrain];
+      ATag.fSourceSteps[ATag.fSourceStepCount].PreparedScale := lPrepared.Scale;
+      ATag.fSourceSteps[ATag.fSourceStepCount].PreparedOffset := 0;
+      ATag.fSourceSteps[ATag.fSourceStepCount].PreparedQuadratic := 0;
+      if lPrepared.Kind = rckLinear then
+        ATag.fSourceSteps[ATag.fSourceStepCount].PreparedOffset := lPrepared.Offset;
+      if lPrepared.Kind = rckStrain then
+      begin
+        ATag.fSourceSteps[ATag.fSourceStepCount].PreparedScale := lPrepared.K1;
+        ATag.fSourceSteps[ATag.fSourceStepCount].PreparedOffset := lPrepared.Offset;
+        ATag.fSourceSteps[ATag.fSourceStepCount].PreparedQuadratic := lPrepared.K2;
+      end;
       Inc(ATag.fSourceStepCount);
-      if lCalibration.Kind <> rckScale then ATag.fCalibrationScaleLinear := False
-      else ATag.fResultScale := ATag.fResultScale * lConversion * lCalibration.Scale;
-      if Trim(lCalibration.UnitOut) <> '' then lCurrentUnit := Trim(lCalibration.UnitOut);
+      if lPrepared.Kind <> rckScale then ATag.fCalibrationScaleLinear := False
+      else ATag.fResultScale := ATag.fResultScale * lConversion * lPrepared.Scale;
+      if Trim(lPrepared.UnitOut) <> '' then lCurrentUnit := Trim(lPrepared.UnitOut);
+      finally lPrepared.Free; end;
     end;
 
   { AutoUnit управляет только выбранной единицей результата. Сама цепочка ГХ
@@ -3405,8 +3481,16 @@ begin
     заранее выделенный буфер одной выбранной сессии. }
   CaptureCalibrationValue(ATag, Result);
   for I := 0 to ATag.fSourceStepCount - 1 do
-    Result := ATag.fSourceSteps[I].Calibration.Transform(
-      Result * ATag.fSourceSteps[I].InputScale);
+    if ATag.fSourceSteps[I].PreparedNumeric then
+    begin
+      Result := Result * ATag.fSourceSteps[I].InputScale;
+      Result := ATag.fSourceSteps[I].PreparedOffset +
+        Result * ATag.fSourceSteps[I].PreparedScale +
+        ATag.fSourceSteps[I].PreparedQuadratic * Result * Result;
+    end
+    else
+      Result := ATag.fSourceSteps[I].Calibration.Transform(
+        Result * ATag.fSourceSteps[I].InputScale);
   Result := Result * ATag.fSourceFinalScale;
 end;
 

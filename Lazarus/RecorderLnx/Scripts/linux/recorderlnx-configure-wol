@@ -1,32 +1,109 @@
 #!/usr/bin/env bash
-set -eu
+set -euo pipefail
 
-readonly INTERFACE="enp3s0"
-readonly SERVICE_FILE="/etc/systemd/system/recorderlnx-wol.service"
+readonly SERVICE_FILE='/etc/systemd/system/recorderlnx-wol.service'
 
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 
+# Accept only a physical, wired Ethernet interface. The path is an explicit
+# argument so the selection logic can be tested against an isolated sysfs tree.
+is_physical_ethernet() {
+  local sysnet="$1" interface="$2"
+  [[ "$interface" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || return 1
+  [[ -d "$sysnet/$interface/device" && ! -d "$sysnet/$interface/wireless" &&
+     ! -e "$sysnet/$interface/phy80211" ]] || return 1
+  [[ -r "$sysnet/$interface/type" && "$(<"$sysnet/$interface/type")" == '1' ]]
+}
+
+select_interface() {
+  local sysnet="$1" ip_command="$2" requested="${3:-}"
+  local index interface family address remainder carrier candidate
+  local -a candidates=()
+  if [[ -n "$requested" ]]; then
+    is_physical_ethernet "$sysnet" "$requested" || {
+      printf 'Не найден физический проводной интерфейс: %s\n' "$requested" >&2
+      return 1
+    }
+    printf '%s\n' "$requested"
+    return 0
+  fi
+  while read -r index interface family address remainder; do
+    interface="${interface%@*}"
+    is_physical_ethernet "$sysnet" "$interface" || continue
+    [[ -r "$sysnet/$interface/carrier" ]] || continue
+    carrier="$(<"$sysnet/$interface/carrier")"
+    [[ "$carrier" == '1' ]] || continue
+    for candidate in "${candidates[@]}"; do
+      [[ "$candidate" != "$interface" ]] || continue 2
+    done
+    candidates+=("$interface")
+  done < <("$ip_command" -o -4 addr show up scope global)
+  if [[ "${#candidates[@]}" -ne 1 ]]; then
+    printf 'Не удалось однозначно выбрать физический проводной интерфейс с IPv4 (найдено: %s). Укажите его через --interface ИМЯ.\n' "${#candidates[@]}" >&2
+    return 1
+  fi
+  printf '%s\n' "${candidates[0]}"
+}
+
 main() {
-  test "$(id -u)" -eq 0 || fail "Запустите утилиту через pkexec или sudo."
-  command -v ethtool >/dev/null 2>&1 || fail "Не установлена утилита ethtool."
-  test -d "/sys/class/net/$INTERFACE" || fail "Сетевой интерфейс $INTERFACE не найден."
-  ethtool -s "$INTERFACE" wol g
+  local requested='' interface ethtool_path ip_path output supported
+  local dropins effective command_count tmp backup='' escaped
+  [[ "$(id -u)" == '0' ]] || fail 'Запустите утилиту через pkexec или sudo.'
+  if [[ "$#" -gt 0 ]]; then
+    [[ "$#" == 2 && "$1" == '--interface' && -n "$2" ]] ||
+      fail 'Использование: recorderlnx-configure-wol [--interface ИМЯ]'
+    requested="$2"
+  fi
+  ip_path="$(command -v ip || true)"
+  [[ -n "$ip_path" ]] || fail 'Не найдена утилита ip.'
+  ethtool_path="$(command -v ethtool || true)"
+  if [[ -z "$ethtool_path" && -x /usr/sbin/ethtool ]]; then ethtool_path='/usr/sbin/ethtool'; fi
+  [[ -n "$ethtool_path" ]] || fail 'Не установлена утилита ethtool.'
+  interface="$(select_interface /sys/class/net "$ip_path" "$requested")" || exit 1
+  output="$("$ethtool_path" "$interface")" || fail "Не удалось проверить интерфейс $interface."
+  supported="$(printf '%s\n' "$output" | sed -n 's/^[[:space:]]*Supports Wake-on:[[:space:]]*//p')"
+  [[ "$supported" == *g* ]] || fail "Интерфейс $interface не сообщает поддержку Wake-on-LAN по magic packet."
+
+  # Existing drop-ins take precedence over the unit. Do not inadvertently
+  # enable a different NIC by restarting an overridden service.
+  dropins="$(systemctl show -p DropInPaths --value recorderlnx-wol.service 2>/dev/null || true)"
+  if [[ -n "$dropins" ]]; then
+    effective="$(systemctl show -p ExecStart --value recorderlnx-wol.service 2>/dev/null || true)"
+    command_count="$(printf '%s\n' "$effective" | grep -oF 'argv[]=' | wc -l || true)"
+    [[ "$command_count" -eq 1 && "$effective" == *"/ethtool -s $interface wol g ;"* ]] ||
+      fail "У службы recorderlnx-wol.service есть переопределение другой команды. Проверьте systemctl cat recorderlnx-wol.service."
+  fi
+
+  escaped="$(systemd-escape "$interface")"
+  tmp="$(mktemp /etc/systemd/system/.recorderlnx-wol.XXXXXXXX)"
+  if [[ -f "$SERVICE_FILE" ]]; then
+    backup="$(mktemp /etc/systemd/system/.recorderlnx-wol-backup.XXXXXXXX)"
+    cp -p -- "$SERVICE_FILE" "$backup"
+  fi
   {
     printf '%s\n' '[Unit]'
     printf '%s\n' 'Description=Enable Wake-on-LAN for RecorderLnx host'
-    printf '%s\n' 'After=network.target'
-    printf '\n%s\n' '[Service]'
-    printf '%s\n' 'Type=oneshot'
-    printf '%s\n' "ExecStart=$(command -v ethtool) -s $INTERFACE wol g"
+    printf 'Wants=sys-subsystem-net-devices-%s.device\n' "$escaped"
+    printf 'After=network.target sys-subsystem-net-devices-%s.device\n' "$escaped"
+    printf '\n%s\n' '[Service]' 'Type=oneshot'
+    printf 'ExecStart=%s -s %s wol g\n' "$ethtool_path" "$interface"
     printf '%s\n' 'RemainAfterExit=yes'
-    printf '\n%s\n' '[Install]'
-    printf '%s\n' 'WantedBy=multi-user.target'
-  } > "$SERVICE_FILE"
-  chmod 0644 "$SERVICE_FILE"
-  systemctl daemon-reload
-  systemctl enable recorderlnx-wol.service >/dev/null
-  systemctl restart recorderlnx-wol.service
-  ethtool "$INTERFACE" | grep 'Wake-on:'
+    printf '\n%s\n' '[Install]' 'WantedBy=multi-user.target'
+  } > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f -- "$tmp" "$SERVICE_FILE"
+  if ! systemctl daemon-reload || ! systemctl enable recorderlnx-wol.service >/dev/null ||
+     ! systemctl restart recorderlnx-wol.service; then
+    if [[ -n "$backup" ]]; then mv -f -- "$backup" "$SERVICE_FILE"; else rm -f -- "$SERVICE_FILE"; fi
+    systemctl daemon-reload || true
+    fail "Не удалось включить службу Wake-on-LAN для $interface; прежний файл службы восстановлен."
+  fi
+  [[ -z "$backup" ]] || rm -f -- "$backup"
+  output="$("$ethtool_path" "$interface")" || fail "Не удалось проверить Wake-on-LAN на $interface."
+  printf '%s\n' "$output" | grep -Eq '^[[:space:]]*Wake-on:[[:space:]]*g([[:space:]]|$)' ||
+    fail "Интерфейс $interface не подтвердил Wake-on: g."
+  printf 'Wake-on-LAN включён: интерфейс %s.\n' "$interface"
+  printf '%s\n' "$output" | grep 'Wake-on:'
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

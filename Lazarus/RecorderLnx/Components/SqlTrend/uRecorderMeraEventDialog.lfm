@@ -12,7 +12,7 @@ object RecorderMeraEventDialog: TRecorderMeraEventDialog
   Position = poOwnerFormCenter
   object pnlEvent: TPanel
     Align = alTop
-    Height = 132
+    Height = 162
     BevelOuter = bvNone
     Caption = ''
     object lblEventTimeTitle: TLabel
@@ -59,6 +59,26 @@ object RecorderMeraEventDialog: TRecorderMeraEventDialog
       Anchors = [akTop, akLeft, akRight]
       ScrollBars = ssAutoVertical
       TabOrder = 1
+    end
+    object rbWinPos: TRadioButton
+      Left = 132
+      Top = 135
+      Width = 120
+      Height = 20
+      Caption = 'WinПОС'
+      OnChange = ViewerChanged
+      Checked = True
+      TabOrder = 2
+      TabStop = True
+    end
+    object rbSignalStudio: TRadioButton
+      Left = 270
+      Top = 135
+      Width = 160
+      Height = 20
+      Caption = 'SignalStudio'
+      OnChange = ViewerChanged
+      TabOrder = 3
     end
   end
   object grdPackages: TStringGrid

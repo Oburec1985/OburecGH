@@ -23,7 +23,14 @@ function ShowRecorderTrendSettingsDialog(AOwner: TComponent;
 
 implementation
 
+uses LazUTF8;
+
 type
+  TTrendTagChoice = record
+    Tag: TRecorderTag;
+    SearchText: string;
+  end;
+
   TRecorderTrendSettingsDialog = class(TForm)
   private
     fComponent: TRecorderTrendComponent;
@@ -38,6 +45,8 @@ type
     fDeleteLineButton: TButton;
     fLineNameEdit: TEdit;
     fLineTagCombo: TComboBox;
+    fLineTagSearchEdit: TEdit;
+    fTagChoices: array of TTrendTagChoice;
     fLineEstimateCombo: TComboBox;
     fLineAxisCombo: TComboBox;
     fLineColorSwatch: TRecorderColorSwatch;
@@ -68,6 +77,9 @@ type
     procedure DeleteAxisClick(Sender: TObject);
     procedure DeleteLineClick(Sender: TObject);
     procedure FillTagCombo;
+    procedure FilterTagCombo;
+    procedure TagSearchChange(Sender: TObject);
+    procedure LineTagSelect(Sender: TObject);
     procedure LineAxisChange(Sender: TObject);
     procedure LineSelectionChange(Sender: TObject);
     procedure LoadAxisControls(AIndex: Integer);
@@ -155,6 +167,7 @@ begin
   lLabel.Caption := 'Линии';
 
   fLineList := TListBox.Create(Self);
+  fLineList.Name := 'LineList';
   fLineList.Parent := Self;
   fLineList.SetBounds(12, 32, 340, 135);
   fLineList.Anchors := [akLeft, akTop, akRight];
@@ -187,9 +200,31 @@ begin
   lLabel.SetBounds(250, 190, 70, 18);
   lLabel.Caption := 'Тег';
   fLineTagCombo := TComboBox.Create(Self);
+  fLineTagCombo.Name := 'LineTagCombo';
   fLineTagCombo.Parent := Self;
   fLineTagCombo.SetBounds(315, 186, 150, 24);
   fLineTagCombo.Anchors := [akLeft, akTop, akRight];
+  fLineTagCombo.Style := csDropDownList;
+  fLineTagCombo.Sorted := False;
+  fLineTagCombo.AutoComplete := False;
+  fLineTagCombo.OnSelect := @LineTagSelect;
+
+  lLabel := TLabel.Create(Self);
+  lLabel.Parent := Self;
+  lLabel.SetBounds(476, 190, 44, 18);
+  lLabel.Anchors := [akTop, akRight];
+  lLabel.Caption := 'Поиск';
+  fLineTagSearchEdit := TEdit.Create(Self);
+  fLineTagSearchEdit.Name := 'LineTagSearch';
+  fLineTagSearchEdit.Text := '';
+  fLineTagSearchEdit.Parent := Self;
+  fLineTagSearchEdit.SetBounds(520, 186, 108, 24);
+  fLineTagSearchEdit.Anchors := [akTop, akRight];
+  fLineTagSearchEdit.TextHint := 'Имя, адрес, описание';
+  fLineTagSearchEdit.Hint := 'Поиск по подстроке имени, адреса или описания';
+  fLineTagSearchEdit.ShowHint := True;
+  fLineTagSearchEdit.OnChange := @TagSearchChange;
+  lLabel.FocusControl := fLineTagSearchEdit;
 
   lLabel := TLabel.Create(Self);
   lLabel.Parent := Self;
@@ -267,13 +302,24 @@ begin
   lLabel := TLabel.Create(Self);
   lLabel.Parent := Self;
   lLabel.SetBounds(330, 342, 80, 18);
-  lLabel.Caption := 'Название';
+  lLabel.Name := 'AxisMinLabel';
+  lLabel.Caption := 'Минимум';
   fAxisMinEdit := TEdit.Create(Self);
+  fAxisMinEdit.Name := 'AxisMin';
   fAxisMinEdit.Parent := Self;
   fAxisMinEdit.SetBounds(410, 338, 65, 24);
+  lLabel.FocusControl := fAxisMinEdit;
+
+  lLabel := TLabel.Create(Self);
+  lLabel.Parent := Self;
+  lLabel.Name := 'AxisMaxLabel';
+  lLabel.SetBounds(484, 342, 72, 18);
+  lLabel.Caption := 'Максимум';
   fAxisMaxEdit := TEdit.Create(Self);
+  fAxisMaxEdit.Name := 'AxisMax';
   fAxisMaxEdit.Parent := Self;
-  fAxisMaxEdit.SetBounds(480, 338, 65, 24);
+  fAxisMaxEdit.SetBounds(560, 338, 65, 24);
+  lLabel.FocusControl := fAxisMaxEdit;
 
   lLabel := TLabel.Create(Self);
   lLabel.Parent := Self;
@@ -322,6 +368,7 @@ begin
   fShowCurrentValuesCheck.Caption := 'Текущие значения';
 
   fOkButton := TButton.Create(Self);
+  fOkButton.Name := 'OkButton';
   fOkButton.Parent := Self;
   fOkButton.SetBounds(440, 558, 90, 26);
   fOkButton.Anchors := [akRight, akBottom];
@@ -330,6 +377,7 @@ begin
   fOkButton.OnClick := @OkButtonClick;
 
   fCancelButton := TButton.Create(Self);
+  fCancelButton.Name := 'CancelButton';
   fCancelButton.Parent := Self;
   fCancelButton.SetBounds(536, 558, 90, 26);
   fCancelButton.Anchors := [akRight, akBottom];
@@ -347,12 +395,79 @@ end;
 procedure TRecorderTrendSettingsDialog.FillTagCombo;
 var
   I: Integer;
+  lDisplayTags: TList;
+  lTag: TRecorderTag;
 begin
-  fLineTagCombo.Items.Clear;
-  if fTagRegistry = nil then
-    Exit;
-  for I := 0 to fTagRegistry.TagCount - 1 do
-    fLineTagCombo.Items.Add(fTagRegistry.Tags[I].Name);
+  SetLength(fTagChoices, 0);
+  lDisplayTags := TList.Create;
+  try
+    if fTagRegistry <> nil then fTagRegistry.GetDisplayTags(lDisplayTags);
+    SetLength(fTagChoices, lDisplayTags.Count);
+    for I := 0 to lDisplayTags.Count - 1 do
+    begin
+      lTag := TRecorderTag(lDisplayTags[I]);
+      fTagChoices[I].Tag := lTag;
+      fTagChoices[I].SearchText := UTF8LowerCase(lTag.Name + LineEnding +
+        lTag.Address + LineEnding + lTag.Description);
+    end;
+  finally lDisplayTags.Free; end;
+  FilterTagCombo;
+end;
+
+procedure TRecorderTrendSettingsDialog.FilterTagCombo;
+var
+  I, lSelectedIndex: Integer;
+  lFilter: string;
+  lSelectedTag: TRecorderTag;
+  lPreviousUpdating: Boolean;
+begin
+  lSelectedTag := nil;
+  if (fSelectedLine >= 0) and (fSelectedLine < fDraft.LineCount) then
+  begin
+    lSelectedTag := RecorderResolveTag(fTagRegistry,
+      fDraft.Lines[fSelectedLine].TagId, fDraft.Lines[fSelectedLine].TagName);
+    if lSelectedTag <> nil then
+      RecorderBindTrendLineTag(fDraft.Lines[fSelectedLine], lSelectedTag);
+  end;
+  lFilter := UTF8LowerCase(Trim(fLineTagSearchEdit.Text));
+  lSelectedIndex := -1;
+  lPreviousUpdating := fUpdating;
+  fUpdating := True;
+  fLineTagCombo.Items.BeginUpdate;
+  try
+    fLineTagCombo.Items.Clear;
+    for I := 0 to High(fTagChoices) do
+      if (lFilter = '') or (Pos(lFilter, fTagChoices[I].SearchText) > 0) then
+      begin
+        if fTagChoices[I].Tag = lSelectedTag then
+          lSelectedIndex := fLineTagCombo.Items.Count;
+        fLineTagCombo.Items.AddObject(fTagChoices[I].Tag.Name, fTagChoices[I].Tag);
+      end;
+    { A filtered-away or unresolved reference remains on the draft line.
+      There is deliberately no selection of the first visible result. }
+    fLineTagCombo.ItemIndex := lSelectedIndex;
+  finally
+    fLineTagCombo.Items.EndUpdate;
+    fUpdating := lPreviousUpdating;
+  end;
+end;
+
+procedure TRecorderTrendSettingsDialog.TagSearchChange(Sender: TObject);
+begin
+  if not fUpdating then FilterTagCombo;
+end;
+
+procedure TRecorderTrendSettingsDialog.LineTagSelect(Sender: TObject);
+var
+  lTag: TRecorderTag;
+begin
+  if fUpdating or (fSelectedLine < 0) or (fSelectedLine >= fDraft.LineCount) or
+    (fLineTagCombo.ItemIndex < 0) then Exit;
+  lTag := TRecorderTag(fLineTagCombo.Items.Objects[fLineTagCombo.ItemIndex]);
+  if lTag = nil then Exit;
+  RecorderBindTrendLineTag(fDraft.Lines[fSelectedLine], lTag);
+  RefreshLineList;
+  fLineList.ItemIndex := fSelectedLine;
 end;
 
 procedure TRecorderTrendSettingsDialog.RefreshLineAxisCombo;
@@ -446,6 +561,7 @@ begin
   fSelectedLine := AIndex;
   fLineNameEdit.Enabled := AIndex >= 0;
   fLineTagCombo.Enabled := AIndex >= 0;
+  fLineTagSearchEdit.Enabled := AIndex >= 0;
   fLineEstimateCombo.Enabled := AIndex >= 0;
   fLineAxisCombo.Enabled := AIndex >= 0;
   fLineColorSwatch.Enabled := AIndex >= 0;
@@ -454,7 +570,7 @@ begin
   if AIndex < 0 then
   begin
     fLineNameEdit.Text := '';
-    fLineTagCombo.Text := '';
+    fLineTagCombo.ItemIndex := -1;
     fLineEstimateCombo.ItemIndex := 0;
     fLineAxisCombo.ItemIndex := 0;
     fLineColorSwatch.LineColor := clBlue;
@@ -464,7 +580,7 @@ begin
   end;
   lLine := fDraft.Lines[AIndex];
   fLineNameEdit.Text := lLine.Name;
-  fLineTagCombo.Text := lLine.TagName;
+  FilterTagCombo;
   fLineEstimateCombo.ItemIndex := Ord(lLine.EstimateKind);
   if (lLine.AxisIndex >= 0) and (lLine.AxisIndex < fLineAxisCombo.Items.Count) then
     fLineAxisCombo.ItemIndex := lLine.AxisIndex
@@ -485,14 +601,13 @@ begin
     (fSelectedLine >= fDraft.LineCount) then
     Exit;
   lLine := fDraft.Lines[fSelectedLine];
-  lTag := fTagRegistry.FindByName(Trim(fLineTagCombo.Text));
+  lTag := nil;
+  if (fLineTagCombo.ItemIndex >= 0) and
+    (fLineTagCombo.ItemIndex < fLineTagCombo.Items.Count) then
+    lTag := TRecorderTag(fLineTagCombo.Items.Objects[fLineTagCombo.ItemIndex]);
   if lTag <> nil then
-    RecorderBindTrendLineTag(lLine, lTag)
-  else
-  begin
-    lLine.TagId := 0;
-    lLine.TagName := Trim(fLineTagCombo.Text);
-  end;
+    RecorderBindTrendLineTag(lLine, lTag);
+  { Search text is not a tag reference. Keep a hidden/unresolved binding. }
   if fLineEstimateCombo.ItemIndex >= 0 then
     lLine.EstimateKind := TRecorderTagEstimateKind(fLineEstimateCombo.ItemIndex);
   if fLineAxisCombo.ItemIndex >= 0 then
@@ -659,11 +774,11 @@ begin
   lLine.AxisIndex := 0;
   if fLineTagCombo.Items.Count > 0 then
   begin
-    lTag := fTagRegistry.FindByName(fLineTagCombo.Items[0]);
+    if fLineTagCombo.ItemIndex >= 0 then
+      lTag := TRecorderTag(fLineTagCombo.Items.Objects[fLineTagCombo.ItemIndex])
+    else lTag := TRecorderTag(fLineTagCombo.Items.Objects[0]);
     if lTag <> nil then
-      RecorderBindTrendLineTag(lLine, lTag)
-    else
-      lLine.TagName := fLineTagCombo.Items[0];
+      RecorderBindTrendLineTag(lLine, lTag);
   end;
   RefreshLineList;
   fLineList.ItemIndex := fDraft.LineCount - 1;

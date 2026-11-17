@@ -73,14 +73,14 @@ begin
   if ALabel.IsWorldY and Assigned(ALabel.Axis) then
   begin
     lY := ARenderer.AxisValueToPixel(ALabel.Axis, ALabel.WorldY, lContentRect.Bottom, lContentRect.Top);
-    Result.Top := Round(lY);
+    Result.Top := Round(lY) + ALabel.RenderYOffset;
     Result.Bottom := Result.Top + ALabel.Height;
   end
 
   else
   begin
-    Result.Top := lContentRect.Top + Round(ALabel.FloatRect.Top * (lContentRect.Bottom - lContentRect.Top));
-    Result.Bottom := lContentRect.Top + Round(ALabel.FloatRect.Bottom * (lContentRect.Bottom - lContentRect.Top));
+    Result.Top := lContentRect.Top + Round(ALabel.FloatRect.Top * (lContentRect.Bottom - lContentRect.Top)) + ALabel.RenderYOffset;
+    Result.Bottom := lContentRect.Top + Round(ALabel.FloatRect.Bottom * (lContentRect.Bottom - lContentRect.Top)) + ALabel.RenderYOffset;
   end;
 
 end;
@@ -248,13 +248,26 @@ begin
                  (Y >= lPageRect.Top - 5) and (Y <= lPageRect.Bottom + 5) then
               begin
                 fDragLabel := TChartTextLabel(lPage.Children[J]);
-                if not fDragLabel.Locked then
+                if not fDragLabel.Locked and fDragLabel.Editable then
                 begin
                   fIsDraggingLabel := True;
                   fActivePage := lPage;
                   fLastX := X;
                   fLastY := Y;
-                  // Вычисляем, за какую границу тащим
+                  // Editable labels use bit flags for all four edges.
+                  if fDragLabel.CommentStyle then begin
+                    fDragLabelBorder := 100;
+                    if fDragLabel.CanResize then begin
+                      if Abs(X-lPageRect.Left)<=5 then Inc(fDragLabelBorder,1)
+                      else if Abs(X-lPageRect.Right)<=5 then Inc(fDragLabelBorder,2);
+                      if Abs(Y-lPageRect.Top)<=5 then Inc(fDragLabelBorder,4)
+                      else if Abs(Y-lPageRect.Bottom)<=5 then Inc(fDragLabelBorder,8);
+                    end;
+                    if (fDragLabelBorder=100) and not fDragLabel.CanMove then begin
+                      fIsDraggingLabel:=False; fDragLabel:=nil; Exit;
+                    end;
+                  end else
+                  // Legacy labels retain their established behavior.
                   if (Abs(X - lPageRect.Right) <= 5) and (Abs(Y - lPageRect.Bottom) <= 5) then
                     fDragLabelBorder := 5 // правый нижний угол (ресайз по обеим осям)
                   else if (Abs(X - lPageRect.Right) <= 5) then
@@ -297,6 +310,7 @@ var
   lPage: TChartPage;
   J: Integer;
   lLabelHovered: TChartBaseObject;
+  lEdges,lApplied,lNewSize: Integer;
 begin
   if not Enabled then Exit;
   if Supports(ASender, IChartControl, lControl) then
@@ -313,8 +327,53 @@ begin
       lContentRect := lRenderer.GetPageContentRect(fActivePage);
       lPageWidth := Max(1, lContentRect.Right - lContentRect.Left);
       lPageHeight := Max(1, lContentRect.Bottom - lContentRect.Top);
+      if fDragLabelBorder >= 100 then
+      begin
+        lEdges:=fDragLabelBorder-100;
+        lRect:=fDragLabel.FloatRect;
+        if lEdges=0 then begin
+          if fDragLabel.IsWorldX then begin
+            lXRange:=lRenderer.XValueToPixel(fActivePage,nil,fDragLabel.WorldX,lContentRect.Left,lContentRect.Right);
+            fDragLabel.WorldX:=lRenderer.PixelToXValue(fActivePage,nil,lXRange+dX,lContentRect.Left,lContentRect.Right);
+          end else begin
+            lRect.Left:=lRect.Left+dX/lPageWidth; lRect.Right:=lRect.Right+dX/lPageWidth;
+          end;
+          if fDragLabel.IsWorldY and Assigned(fDragLabel.Axis) then begin
+            lYRange:=lRenderer.AxisValueToPixel(fDragLabel.Axis,fDragLabel.WorldY,lContentRect.Bottom,lContentRect.Top);
+            fDragLabel.WorldY:=lRenderer.PixelToAxisValue(fDragLabel.Axis,lYRange+dY,lContentRect.Bottom,lContentRect.Top);
+          end else begin
+            lRect.Top:=lRect.Top+dY/lPageHeight; lRect.Bottom:=lRect.Bottom+dY/lPageHeight;
+          end;
+        end else begin
+          if (lEdges and 1)<>0 then begin
+            if fDragLabel.IsWorldX then begin
+              lNewSize:=Max(20,fDragLabel.Width-dX); lApplied:=fDragLabel.Width-lNewSize;
+              lXRange:=lRenderer.XValueToPixel(fActivePage,nil,fDragLabel.WorldX,lContentRect.Left,lContentRect.Right);
+              fDragLabel.WorldX:=lRenderer.PixelToXValue(fActivePage,nil,lXRange+lApplied,lContentRect.Left,lContentRect.Right);
+              fDragLabel.Width:=lNewSize;
+            end else lRect.Left:=Min(lRect.Right-20/lPageWidth,lRect.Left+dX/lPageWidth);
+          end;
+          if (lEdges and 2)<>0 then begin
+            if fDragLabel.IsWorldX then fDragLabel.Width:=Max(20,fDragLabel.Width+dX)
+            else lRect.Right:=Max(lRect.Left+20/lPageWidth,lRect.Right+dX/lPageWidth);
+          end;
+          if (lEdges and 4)<>0 then begin
+            if fDragLabel.IsWorldY and Assigned(fDragLabel.Axis) then begin
+              lNewSize:=Max(15,fDragLabel.Height-dY); lApplied:=fDragLabel.Height-lNewSize;
+              lYRange:=lRenderer.AxisValueToPixel(fDragLabel.Axis,fDragLabel.WorldY,lContentRect.Bottom,lContentRect.Top);
+              fDragLabel.WorldY:=lRenderer.PixelToAxisValue(fDragLabel.Axis,lYRange+lApplied,lContentRect.Bottom,lContentRect.Top);
+              fDragLabel.Height:=lNewSize;
+            end else lRect.Top:=Min(lRect.Bottom-15/lPageHeight,lRect.Top+dY/lPageHeight);
+          end;
+          if (lEdges and 8)<>0 then begin
+            if fDragLabel.IsWorldY and Assigned(fDragLabel.Axis) then fDragLabel.Height:=Max(15,fDragLabel.Height+dY)
+            else lRect.Bottom:=Max(lRect.Top+15/lPageHeight,lRect.Bottom+dY/lPageHeight);
+          end;
+        end;
+        fDragLabel.SetFloatRect(lRect.Left,lRect.Top,lRect.Right,lRect.Bottom);
+      end
       // Перемещение
-      if fDragLabelBorder = 0 then
+      else if fDragLabelBorder = 0 then
       begin
         if fDragLabel.IsWorldX then
         begin
@@ -444,7 +503,29 @@ begin
     begin
       lRenderer.HoveredObject := lLabelHovered;
       lPageRect := GetTextLabelPixelRect(TChartTextLabel(lLabelHovered), lRenderer, TChartPage(lLabelHovered.Parent));
-      if (Abs(X - lPageRect.Right) <= 5) and (Abs(Y - lPageRect.Bottom) <= 5) then
+      if TChartTextLabel(lLabelHovered).CommentStyle and
+         TChartTextLabel(lLabelHovered).Editable and TChartTextLabel(lLabelHovered).CanResize and
+         (((Abs(X-lPageRect.Left)<=5) and (Abs(Y-lPageRect.Top)<=5)) or
+          ((Abs(X-lPageRect.Right)<=5) and (Abs(Y-lPageRect.Bottom)<=5))) then
+        TControl(ASender).Cursor := crSizeNWSE
+      else if TChartTextLabel(lLabelHovered).CommentStyle and
+         TChartTextLabel(lLabelHovered).Editable and TChartTextLabel(lLabelHovered).CanResize and
+         (((Abs(X-lPageRect.Right)<=5) and (Abs(Y-lPageRect.Top)<=5)) or
+          ((Abs(X-lPageRect.Left)<=5) and (Abs(Y-lPageRect.Bottom)<=5))) then
+        TControl(ASender).Cursor := crSizeNESW
+      else if TChartTextLabel(lLabelHovered).CommentStyle and
+         TChartTextLabel(lLabelHovered).Editable and TChartTextLabel(lLabelHovered).CanResize and
+         ((Abs(X-lPageRect.Left)<=5) or (Abs(X-lPageRect.Right)<=5)) then
+        TControl(ASender).Cursor := crSizeWE
+      else if TChartTextLabel(lLabelHovered).CommentStyle and
+         TChartTextLabel(lLabelHovered).Editable and TChartTextLabel(lLabelHovered).CanResize and
+         ((Abs(Y-lPageRect.Top)<=5) or (Abs(Y-lPageRect.Bottom)<=5)) then
+        TControl(ASender).Cursor := crSizeNS
+      else if TChartTextLabel(lLabelHovered).CommentStyle and
+         (not TChartTextLabel(lLabelHovered).Editable or TChartTextLabel(lLabelHovered).Locked or
+          not TChartTextLabel(lLabelHovered).CanMove) then
+        TControl(ASender).Cursor := crDefault
+      else if (Abs(X - lPageRect.Right) <= 5) and (Abs(Y - lPageRect.Bottom) <= 5) then
         TControl(ASender).Cursor := crSizeNWSE
       else if (Abs(X - lPageRect.Right) <= 5) and (Y >= lPageRect.Top) and (Y <= lPageRect.Bottom) then
         TControl(ASender).Cursor := crSizeWE

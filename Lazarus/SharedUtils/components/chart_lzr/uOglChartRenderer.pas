@@ -139,6 +139,7 @@ type
     /// <summary> Отрисовка линейного графика TChartLineSeries (через Immediate Mode или шейдеры). </summary>
 
     procedure DrawLineSeries(ASeries: TChartLineSeries; const ARect: TChartPixelRect; APage: TChartPage; AYAxis: TChartAxis);
+    procedure DrawVerticalLineSeries(ASeries:TChartLineSeries; const ARect:TChartPixelRect; APage:TChartPage; AYAxis:TChartAxis);
     procedure DrawLineSeriesMarkers(ASeries: TChartLineSeries;
       const ARect: TChartPixelRect; APage: TChartPage; AYAxis: TChartAxis);
     /// <summary> Отрисовка одномерного буферизованного тренда cBuffTrend1d (оптимизировано под шейдеры). </summary>
@@ -232,7 +233,11 @@ type
     property UseShader: Boolean read fUseShader write fUseShader;
   end;
 
+function ChartFlagTextColor(APage:TChartPage; AFlag:TChartFlagLabel; ALines:TStrings; ALineIndex:Integer):Cardinal;
+
 implementation
+
+uses uOglChartMappedTrend;
 
 const
   CLogAxisLabelDigits = 3;
@@ -686,6 +691,7 @@ procedure TOpenGLChartRenderer.BuildLinearTicks(AMin, AMax: Double; ATargetCount
 var
   lStep: Double;
   lValue: Double;
+  lNextValue: Double;
   lIndex: Integer;
   lOriginalMin: Double;
   lOriginalMax: Double;
@@ -711,7 +717,7 @@ begin
   ATicks[0].Value := lOriginalMin;
   ATicks[0].Text := FormatTick(lOriginalMin, lStep);
   lIndex := 1;
-  while lValue < lOriginalMax - lStep * 1E-6 do
+  while (lValue < lOriginalMax - lStep * 1E-6) and (lIndex < 10000) do
   begin
     if lValue > lOriginalMin + lStep * 1E-6 then
     begin
@@ -721,7 +727,10 @@ begin
       Inc(lIndex);
     end;
 
-    lValue := lValue + lStep;
+    lNextValue := lValue + lStep;
+    { At large X offsets a small step may round back to the same Double. }
+    if lNextValue <= lValue then Break;
+    lValue := lNextValue;
   end;
 
   if Abs(lOriginalMax - lOriginalMin) > lStep * 1E-6 then
@@ -866,6 +875,7 @@ procedure TOpenGLChartRenderer.BuildXTicks(APage: TChartPage; AAxis: TChartAxis;
 var
   lMin, lMax: Double;
   lScale: TChartAxisScale;
+  I:Integer;
 begin
   lMin := 0;
   lMax := 1;
@@ -888,6 +898,12 @@ begin
     BuildLogTicks(lMin, lMax, ATicks)
   else
     BuildLinearTicks(lMin, lMax, ATargetCount, ATicks);
+  if Assigned(APage) and APage.XDateTimeFormat and (lScale=casLinear) then begin
+    for I:=0 to High(ATicks) do begin
+      if (I<>0) and (I<>High(ATicks)) then begin ATicks[I].Text:=''; Continue end;
+      ATicks[I].Text:=ChartFormatDateTimeX(ATicks[I].Value,APage.XDateTimeOrigin);
+    end;
+  end;
 end;
 
 function TOpenGLChartRenderer.ValueToPixel(AValue, AMin, AMax: Double; APixelMin, APixelMax: Single): Single;
@@ -1004,7 +1020,9 @@ begin
   AValueY := 0;
   if not Assigned(ATrend) or not ATrend.Visible then Exit;
 
-  if ATrend is cLineSeries then
+  if ATrend is cMappedTrend then
+    Exit(cMappedTrend(ATrend).ValueAtX(AWorldX, AValueY))
+  else if ATrend is cLineSeries then
   begin
     lLine := cLineSeries(ATrend);
     if lLine.PointCount = 0 then Exit;
@@ -1196,7 +1214,7 @@ begin
 
     lRect := ChartCursorLabelRect(AXPixel, AYPixel, lTextWidth, lTextHeight, AOnLeft);
 
-    SetGLColor($D8F5F5FA); // Светлая подложка флага (85% непрозрачности)
+    SetGLColor($FFFFFFFF); // Непрозрачная белая подложка флага
     FillRect(lRect);
 
     SetGLColor(ACursor.Color);
@@ -1350,6 +1368,19 @@ begin
   Result := True;
 end;
 
+function FindMappedTrendPeak(ATrend:cMappedTrend; AX1,AX2:Double; out APeakX,APeakY:Double):Boolean;
+var FirstIndex,LastIndex,I:Int64; P:TChartPoint;
+begin
+ Result:=False; APeakX:=0; APeakY:=0;
+ if (ATrend=nil) or not ATrend.VisibleIndices(Min(AX1,AX2),Max(AX1,AX2),FirstIndex,LastIndex) then Exit;
+ for I:=FirstIndex to LastIndex do begin
+  P:=ATrend.PointAt(I);
+  if IsNan(P.X) or IsInfinite(P.X) or IsNan(P.Y) or IsInfinite(P.Y) or
+     (P.X<Min(AX1,AX2)) or (P.X>Max(AX1,AX2)) then Continue;
+  if (not Result) or (P.Y>APeakY) then begin APeakX:=P.X; APeakY:=P.Y; Result:=True end;
+ end;
+end;
+
 procedure TOpenGLChartRenderer.DrawBandShadedRects(APage: TChartPage; const ARect: TChartPixelRect);
 var
   I: Integer;
@@ -1490,12 +1521,15 @@ begin
           lAxis := TChartAxis(APage.Children[I]);
           for J := 0 to lAxis.ChildCount - 1 do
           begin
-            if lAxis.Children[J] is cBuffTrend1d then
+            if (lAxis.Children[J] is cBuffTrend1d) or
+               (lAxis.Children[J] is cMappedTrend) then
             begin
               lTrend := cBaseTrend(lAxis.Children[J]);
               if lTrend.Visible then
               begin
-                lHasPeak := FindTrendPeak(cBuffTrend1d(lTrend), ABand.X1, ABand.X2, lPeakX, lPeakY);
+                if lTrend is cMappedTrend then
+                  lHasPeak := FindMappedTrendPeak(cMappedTrend(lTrend), ABand.X1, ABand.X2, lPeakX, lPeakY)
+                else lHasPeak := FindTrendPeak(cBuffTrend1d(lTrend), ABand.X1, ABand.X2, lPeakX, lPeakY);
                 if lHasPeak then
                 begin
                   lPixelPeakX := XValueToPixel(APage, nil, lPeakX, ARect.Left, ARect.Right);
@@ -1749,14 +1783,17 @@ begin
   end;
 
   if Assigned(APage) and (APage.Caption <> '') then
-    DrawText(APage.Caption, fPageRect.Left + APage.PixelTabSpace.Left, fPageRect.Top + 6, fFontMng.Font(cfPageCaption));
+    DrawText(APage.Caption, ARect.Left + 8, fPageRect.Top + 6, fFontMng.Font(cfPageCaption));
   lFont := fFontMng.Font(cfGridTick);
   for lIndex := 0 to High(lXTicks) do
   begin
     lText := lXTicks[lIndex].Text;
+    if lText='' then Continue;
     lX := XValueToPixel(APage, lPrimaryAxis, lXTicks[lIndex].Value, ARect.Left, ARect.Right) -
       lFont.TextPixelWidth(lText) / 2;
-    if (Assigned(lPrimaryAxis) and lPrimaryAxis.UseOwnX) then
+    if Assigned(APage) and APage.XDateTimeFormat then
+      DrawText(lText,lX,ARect.Bottom+7,lFont)
+    else if (Assigned(lPrimaryAxis) and lPrimaryAxis.UseOwnX) then
     begin
       if Abs(lXTicks[lIndex].Value - lPrimaryAxis.XMinValue) < 1E-9 then
         DrawEditableText(lText, lX, ARect.Bottom + 7, lFont, lPrimaryAxis, nil, celXMin)
@@ -1860,6 +1897,31 @@ begin
   RenderLineSeries(Self, ASeries, ARect, APage, AYAxis, fUseShader, fShaderInitialized, fProgram);
 end;
 
+procedure TOpenGLChartRenderer.DrawVerticalLineSeries(ASeries:TChartLineSeries;
+  const ARect:TChartPixelRect; APage:TChartPage; AYAxis:TChartAxis);
+var I:Integer; Pt:TChartPoint; Base,BaseY,X,Y:Double;
+begin
+ if (ASeries=nil) or (APage=nil) or (AYAxis=nil) or not ASeries.ShowVerticalLines then Exit;
+ if AYAxis.Scale=casLog10 then Base:=AYAxis.MinValue else Base:=EnsureRange(0,AYAxis.MinValue,AYAxis.MaxValue);
+ BaseY:=AxisValueToPixel(AYAxis,Base,ARect.Bottom,ARect.Top);
+ glPushAttrib(GL_ENABLE_BIT or GL_LINE_BIT or GL_CURRENT_BIT);
+ try
+  glDisable(GL_TEXTURE_2D); glLineWidth(1); SetGLColor(ASeries.Color);
+  glBegin(GL_LINES);
+  try
+   for I:=0 to ASeries.PointCount-1 do begin
+    Pt:=ASeries.Points[I];
+    if IsNan(Pt.X) or IsInfinite(Pt.X) or IsNan(Pt.Y) or IsInfinite(Pt.Y) then Continue;
+    if (AYAxis.Scale=casLog10) and (Pt.Y<=0) then Continue;
+    if ((AYAxis.UseOwnX and (AYAxis.XScale=casLog10)) or ((not AYAxis.UseOwnX) and (APage.XScale=casLog10))) and (Pt.X<=0) then Continue;
+    X:=XValueToPixel(APage,AYAxis,Pt.X,ARect.Left,ARect.Right);
+    Y:=AxisValueToPixel(AYAxis,Pt.Y,ARect.Bottom,ARect.Top);
+    glVertex2f(X,BaseY); glVertex2f(X,Y);
+   end;
+  finally glEnd end;
+ finally glPopAttrib end;
+end;
+
 procedure TOpenGLChartRenderer.DrawLineSeriesMarkers(
   ASeries: TChartLineSeries; const ARect: TChartPixelRect;
   APage: TChartPage; AYAxis: TChartAxis);
@@ -1880,17 +1942,102 @@ begin
   glPointSize(1.0);
 end;
 
+{ A mapped source may contain millions of points. Scan only the visible
+  interval, emitting at most the first/min/max/last sample of each pixel
+  column in original order; this preserves spikes and does not materialize the
+  file in memory. A full-file view necessarily reads the whole visible file. }
+procedure RenderMappedTrend(ARenderer:TOpenGLChartRenderer; ATrend:cMappedTrend;
+  const ARect:TChartPixelRect; APage:TChartPage; AYAxis:TChartAxis);
+type TSelectedPoint = record Index:Int64; Point:TChartPoint end;
+var FirstIndex,LastIndex,I:Int64; P:TChartPoint;
+    XMin,XMax,PX,PY:Double; Bucket,CurrentBucket,N:Integer;
+    Selected:array[0..3] of TSelectedPoint;
+    Temp:TSelectedPoint; HasBucket,HasStrip,LogX:Boolean;
+  procedure Emit(const APoint:TChartPoint);
+  begin
+    PX:=ARenderer.XValueToPixel(APage,AYAxis,APoint.X,ARect.Left,ARect.Right);
+    PY:=ARenderer.AxisValueToPixel(AYAxis,APoint.Y,ARect.Bottom,ARect.Top);
+    if IsNan(PX) or IsInfinite(PX) or IsNan(PY) or IsInfinite(PY) then Exit;
+    if not HasStrip then begin glBegin(GL_LINE_STRIP); HasStrip:=True end;
+    glVertex2f(PX,PY);
+  end;
+  procedure FlushBucket;
+  var A,B:Integer;
+  begin
+    if not HasBucket then Exit;
+    for A:=0 to N-2 do for B:=A+1 to N-1 do
+      if Selected[B].Index<Selected[A].Index then begin
+        Temp:=Selected[A]; Selected[A]:=Selected[B]; Selected[B]:=Temp;
+      end;
+    for A:=0 to N-1 do
+      if (A=0) or (Selected[A].Index<>Selected[A-1].Index) then Emit(Selected[A].Point);
+    HasBucket:=False; N:=0;
+  end;
+  procedure BeginBucket(AIndex:Int64; const APoint:TChartPoint; ABucket:Integer);
+  var A:Integer;
+  begin
+    CurrentBucket:=ABucket; HasBucket:=True; N:=4;
+    for A:=0 to 3 do begin Selected[A].Index:=AIndex; Selected[A].Point:=APoint end;
+  end;
+begin
+  if (ARenderer=nil) or (ATrend=nil) or (APage=nil) or (AYAxis=nil) or
+    (ATrend.Count=0) then Exit;
+  if AYAxis.UseOwnX then begin
+    XMin:=AYAxis.XMinValue; XMax:=AYAxis.XMaxValue; LogX:=AYAxis.XScale=casLog10;
+  end else begin
+    XMin:=APage.XMinValue; XMax:=APage.XMaxValue; LogX:=APage.XScale=casLog10;
+  end;
+  if not ATrend.VisibleIndices(Min(XMin,XMax),Max(XMin,XMax),FirstIndex,LastIndex) then Exit;
+  HasBucket:=False; HasStrip:=False; N:=0; CurrentBucket:=0;
+  glPushAttrib(GL_ENABLE_BIT or GL_LINE_BIT or GL_CURRENT_BIT);
+  try
+    glDisable(GL_TEXTURE_2D);
+    if ATrend.StipplePattern<>0 then begin
+      glDisable(GL_LINE_SMOOTH); glLineStipple(2,ATrend.StipplePattern);
+      glEnable(GL_LINE_STIPPLE);
+    end;
+    glLineWidth(Max(1.0,ATrend.LineWidth)); ARenderer.SetGLColor(ATrend.Color);
+    try
+      for I:=FirstIndex to LastIndex do begin
+        P:=ATrend.PointAt(I);
+        if IsNan(P.X) or IsInfinite(P.X) or IsNan(P.Y) or IsInfinite(P.Y) or
+          (LogX and (P.X<=0)) or ((AYAxis.Scale=casLog10) and (P.Y<=0)) then begin
+          FlushBucket; if HasStrip then begin glEnd; HasStrip:=False end;
+          Continue;
+        end;
+        PX:=ARenderer.XValueToPixel(APage,AYAxis,P.X,ARect.Left,ARect.Right);
+        if IsNan(PX) or IsInfinite(PX) then begin
+          FlushBucket; if HasStrip then begin glEnd; HasStrip:=False end;
+          Continue;
+        end;
+        Bucket:=Trunc(EnsureRange(PX,Min(ARect.Left,ARect.Right)-1,Max(ARect.Left,ARect.Right)+1));
+        if not HasBucket then BeginBucket(I,P,Bucket)
+        else if Bucket<>CurrentBucket then begin FlushBucket; BeginBucket(I,P,Bucket) end
+        else begin
+          if P.Y<Selected[1].Point.Y then begin Selected[1].Index:=I; Selected[1].Point:=P end;
+          if P.Y>Selected[2].Point.Y then begin Selected[2].Index:=I; Selected[2].Point:=P end;
+          Selected[3].Index:=I; Selected[3].Point:=P;
+        end;
+      end;
+      FlushBucket;
+    finally if HasStrip then glEnd end;
+  finally glPopAttrib end;
+end;
+
 procedure TOpenGLChartRenderer.DrawBaseTrend(ATrend: cBaseTrend; const ARect: TChartPixelRect;
   APage: TChartPage; AYAxis: TChartAxis);
 begin
   if not Assigned(ATrend) then
     Exit;
-  if ATrend is cBuffTrendQueue then
+  if ATrend is cMappedTrend then
+    RenderMappedTrend(Self,cMappedTrend(ATrend),ARect,APage,AYAxis)
+  else if ATrend is cBuffTrendQueue then
     DrawBuffTrendQueue(cBuffTrendQueue(ATrend), ARect, APage, AYAxis)
   else if ATrend is cBuffTrend1d then
     DrawBuffTrend1d(cBuffTrend1d(ATrend), ARect, APage, AYAxis)
   else if ATrend is TChartLineSeries then
   begin
+    DrawVerticalLineSeries(TChartLineSeries(ATrend), ARect, APage, AYAxis);
     if TChartLineSeries(ATrend).DrawLine then
       DrawLineSeries(TChartLineSeries(ATrend), ARect, APage, AYAxis);
     if TChartLineSeries(ATrend).DrawMarkers then
@@ -1913,6 +2060,36 @@ begin
   RenderBuffTrendQueue(Self, ATrend, ARect, APage, AYAxis, fUseShader,
     fShaderInitialized, fProgram);
 end;
+function ChartFlagTextColor(APage:TChartPage; AFlag:TChartFlagLabel; ALines:TStrings; ALineIndex:Integer):Cardinal;
+var PageIndex,TrendIndex,Previous,LineIndex:Integer; Axis:TChartAxis; Trend:cBaseTrend; TrendName,Prefix,Line:string;
+begin
+ Result:=$FF202020;
+ if (APage=nil) or (AFlag=nil) or (ALines=nil) or (ALineIndex<0) or (ALineIndex>=ALines.Count) then Exit;
+ Line:=ALines[ALineIndex];
+ if (ALineIndex=0) and (ALines.Count>1) and (Pos('X: ',Line)=1) then Exit;
+ if not AFlag.AttachToAllTrends then begin
+  if AFlag.Trend<>nil then Result:=AFlag.Trend.Color;
+  Exit;
+ end;
+ Previous:=-1;
+ for PageIndex:=0 to APage.ChildCount-1 do if APage.Children[PageIndex] is TChartAxis then begin
+  Axis:=TChartAxis(APage.Children[PageIndex]);
+  for TrendIndex:=0 to Axis.ChildCount-1 do if Axis.Children[TrendIndex] is cBaseTrend then begin
+   Trend:=cBaseTrend(Axis.Children[TrendIndex]); TrendName:=Trend.Caption;
+   if TrendName='' then TrendName:=Trend.Name;
+   if TrendName='' then Continue;
+   Prefix:=TrendName+':'; if Pos(Prefix,Line)<>1 then Continue;
+   if Previous<0 then begin
+    Previous:=0;
+    for LineIndex:=0 to ALineIndex-1 do
+     if not ((LineIndex=0) and (ALines.Count>1) and (Pos('X: ',ALines[0])=1)) and (Pos(Prefix,ALines[LineIndex])=1) then Inc(Previous);
+   end;
+   if Previous=0 then Exit(Trend.Color);
+   Dec(Previous);
+  end;
+ end;
+end;
+
 procedure TOpenGLChartRenderer.DrawTextLabel(ALabel: TChartTextLabel; APage: TChartPage; const ARect: TChartPixelRect);
 
 var
@@ -1936,6 +2113,8 @@ var
   lLineW: Single;
   lMaxW: Single;
   lTextWidth: Integer;
+  lTextX: Single;
+
 begin
   lPageRect := PageToPixelRect(APage);
   lContentRect := PageContentRect(APage);  lPageWidth := lPageRect.Right - lPageRect.Left;
@@ -1948,7 +2127,7 @@ begin
     lFont := fFontMng.Font(cfAxisLabel);
 
   lTextWidth := ALabel.Width;
-  if Assigned(lFont) then
+  if Assigned(lFont) and not ALabel.CommentStyle then
   begin
     lRawLines := TStringList.Create;
     try
@@ -1977,7 +2156,9 @@ begin
   else
   begin
     lLabelRect.Left := lContentRect.Left + Round(ALabel.FloatRect.Left * (lContentRect.Right - lContentRect.Left));
-    lLabelRect.Right := lLabelRect.Left + lTextWidth;
+    if ALabel.CommentStyle then
+      lLabelRect.Right := lContentRect.Left + Round(ALabel.FloatRect.Right * (lContentRect.Right-lContentRect.Left))
+    else lLabelRect.Right := lLabelRect.Left + lTextWidth;
   end;
 
   // Вычисляем координаты Y рамки метки в пикселях
@@ -2073,15 +2254,18 @@ begin
   end;
 
   // 2. Рисуем фон метки (для флага максимума делаем его полупрозрачным, как у курсора)
-  if (ALabel is TChartFlagLabel) and TChartFlagLabel(ALabel).Highlighted then
+  if ALabel.CommentStyle then
+    SetGLColor(ALabel.FillColor)
+  else if (ALabel is TChartFlagLabel) and TChartFlagLabel(ALabel).Highlighted then
     SetGLColor($FFFFE08A)
   else if (ALabel is TChartFlagLabel) and (TChartFlagLabel(ALabel).Trend <> nil) then
     SetGLColor($D8F5F5FA)
   else
     SetGLColor($FFFFFFFF);
-  FillRect(lLabelRect);
+  if (not ALabel.CommentStyle) or ALabel.ShowFill then FillRect(lLabelRect);
   // 3. Рисуем границу рамки
-  if (ALabel is TChartFlagLabel) and TChartFlagLabel(ALabel).Highlighted then
+  if ALabel.CommentStyle then SetGLColor(ALabel.FrameColor)
+  else if (ALabel is TChartFlagLabel) and TChartFlagLabel(ALabel).Highlighted then
     SetGLColor($FFFF8000)
   else if SelectedObject = ALabel then
     SetGLColor($FFFF0000) // Выделено (красный)
@@ -2093,7 +2277,7 @@ begin
     glLineWidth(2.0)
   else
     glLineWidth(1.0);
-  DrawRect(lLabelRect);
+  if (not ALabel.CommentStyle) or ALabel.ShowFrame then DrawRect(lLabelRect);
   // 4. Отрисовка текста с автопереносом
   // 4. Отрисовка текста внутри метки
   if ALabel is TChartFlagLabel then
@@ -2113,11 +2297,18 @@ begin
     try
       ALabel.GetWrappedLines(lFont, lLabelRect.Right - lLabelRect.Left - 8, lLines);
       lLineY := lLabelRect.Top + 4;
+      if ALabel.CommentStyle then lLineY := lLabelRect.Top + Max(4, (lLabelRect.Bottom-lLabelRect.Top-lLines.Count*(lFont.TextPixelHeight+2)) div 2);
       for I := 0 to lLines.Count - 1 do
       begin
         if (I > 0) and (lLineY + lFont.TextPixelHeight > lLabelRect.Bottom - 2) then
           Break;
-        DrawText(lLines[I], lLabelRect.Left + 4, lLineY, lFont);
+        lTextX := lLabelRect.Left + 4;
+        if ALabel.CommentStyle then case ALabel.TextAlignment of
+          ctaCenter: lTextX := (lLabelRect.Left+lLabelRect.Right-lFont.TextPixelWidth(lLines[I]))/2;
+          ctaRight: lTextX := lLabelRect.Right-4-lFont.TextPixelWidth(lLines[I]);
+        end;
+        if ALabel is TChartFlagLabel then lFont.Color:=ChartFlagTextColor(APage,TChartFlagLabel(ALabel),lLines,I);
+        DrawText(lLines[I], lTextX, lLineY, lFont);
         lLineY := lLineY + lFont.TextPixelHeight + 2;
       end;
     finally
@@ -2153,10 +2344,6 @@ begin
   // В основном проходе TChartTextLabel пропускается (рисуется позже в RenderLabels)
   // if AObject is TChartTextLabel then
   //   DrawTextLabel(TChartTextLabel(AObject), APage, ARect);
-  if AObject is TChartCursor then
-      DrawCursor(TChartCursor(AObject), APage, ARect);
-  if AObject is TChartHorizontalCursor then
-      DrawHorizontalCursor(TChartHorizontalCursor(AObject), ARect);
     if AObject is TChartFrequencyBand then
       DrawFrequencyBand(TChartFrequencyBand(AObject), APage, ARect);
   for lIndex := 0 to AObject.ChildCount - 1 do
@@ -2182,6 +2369,10 @@ begin
     lYAxis := TChartAxis(AObject);
   if AObject is TChartTextLabel then
     DrawTextLabel(TChartTextLabel(AObject), APage, ARect);
+  if AObject is TChartCursor then
+    DrawCursor(TChartCursor(AObject), APage, ARect);
+  if AObject is TChartHorizontalCursor then
+    DrawHorizontalCursor(TChartHorizontalCursor(AObject), ARect);
   for lIndex := 0 to AObject.ChildCount - 1 do
     RenderLabels(AObject.Children[lIndex], ARect, APage, lYAxis);
 end;

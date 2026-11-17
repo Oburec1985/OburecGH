@@ -51,6 +51,21 @@ begin
   end;
 end;
 
+function QueueVerified(AModel: TCoordinatorModel; const AServer, APath: string): TJSONObject;
+var lInput, lPayload: TJSONObject;
+begin
+  lInput := TJSONObject.Create;
+  try
+    lInput.Add('instance_id', 'client');
+    lInput.Add('command', 'config.sql_database.set');
+    lPayload := TJSONObject.Create;
+    lPayload.Add('host', AServer);
+    lPayload.Add('port', 3050);
+    lInput.Add('payload', lPayload);
+    Result := AModel.EnqueueCommand(lInput, APath);
+  finally lInput.Free end;
+end;
+
 const
   CServer = '192.0.2.92';
   CServerDatabase = '/srv/server-storage/local-recorder.fdb';
@@ -95,6 +110,12 @@ begin
         Check(lPayload.Get('host', '') = CServer, 'server host changed');
         Check(lPayload.Get('port', 0) = 3050, 'server port changed');
       finally lResult.Free; end;
+      lResult := QueueVerified(lModel, CServer, '/srv/hostagent/current.fdb');
+      try
+        lPayload := TJSONObject(lResult.Find('payload'));
+        Check(lPayload.Get('server_database', '') = '/srv/hostagent/current.fdb',
+          'verified HostAgent path did not override stale Recorder metadata');
+      finally lResult.Free end;
     finally lModel.Free; end;
     lModel := TCoordinatorModel.Create;
     try

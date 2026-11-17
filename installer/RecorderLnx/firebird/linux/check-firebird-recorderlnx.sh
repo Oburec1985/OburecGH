@@ -103,9 +103,12 @@ check_firebird_installation() {
 }
 
 check_rcpanel_installation() {
+  local config_file="${XDG_CONFIG_HOME:-$HOME/.config}/mera/rcpanel/rcpanel.ini"
+  local sql_config
+  [ -f "$config_file" ] || config_file=/opt/mera/RecorderCoordinator/RecorderCoordinator.ini
   echo "Checking rcPanel..."
   check_executable /opt/mera/RecorderCoordinator/RecorderCoordinator
-  check_path /opt/mera/RecorderCoordinator/RecorderCoordinator.ini
+  check_path "$config_file"
   check_path /opt/mera/RecorderCoordinator/RecorderCoordinator.log
   check_path /var/opt/mera/RecorderCoordinator/archive
   check_executable /usr/bin/rcpanel
@@ -118,14 +121,14 @@ check_rcpanel_installation() {
     echo "FAIL rcPanel desktop icon name"
     status=1
   fi
-  if grep -q '^sql_db_config=/var/opt/mera/RecorderLnx/config/projects/default/sql-db.ini$' \
-    /opt/mera/RecorderCoordinator/RecorderCoordinator.ini; then
-    echo "OK   rcPanel SQL config path"
+  sql_config=$(awk -F= '/^\[/{section=$0} section=="[events]" && $1=="sql_db_config" {sub(/^[^=]*=/, ""); sub(/\r$/, ""); print; exit}' "$config_file")
+  if [ -n "$sql_config" ]; then
+    case "$sql_config" in /*) ;; *) sql_config="$(dirname "$config_file")/$sql_config" ;; esac
+    check_path "$sql_config"
   else
-    echo "FAIL rcPanel SQL config path"
-    status=1
+    echo "WARN rcPanel SQL profile is not configured"
   fi
-  [ ! -e /opt/mera/RecorderCoordinator/RecorderCoordinator.ini ] || check_writable /opt/mera/RecorderCoordinator/RecorderCoordinator.ini
+  [ ! -e "$config_file" ] || check_writable "$config_file"
   [ ! -e /opt/mera/RecorderCoordinator/RecorderCoordinator.log ] || check_writable /opt/mera/RecorderCoordinator/RecorderCoordinator.log
   [ ! -d /var/opt/mera/RecorderCoordinator/archive ] || check_writable /var/opt/mera/RecorderCoordinator/archive
 }

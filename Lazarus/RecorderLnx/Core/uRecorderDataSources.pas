@@ -95,6 +95,10 @@ type
     function SetUnits(ATag: TRecorderTag; const AUnitName: string;
       out AErrorText: string): Boolean;
     procedure UpdateScales(ATag: TRecorderTag);
+    { Cold per-channel adaptation of a caller-owned calibration draft.
+      Never changes the shared template or enables a calibration. }
+    function PrepareCalibration(ATag: TRecorderTag;
+      ADraft: TRecorderCalibration; const AInputUnit: string = ''): Boolean;
 
     property SourceId: string read GetSourceId;
     property Name: string read GetName;
@@ -177,6 +181,8 @@ type
     function SetUnits(ATag: TRecorderTag; const AUnitName: string;
       out AErrorText: string): Boolean; virtual;
     procedure UpdateScales(ATag: TRecorderTag); virtual;
+    function PrepareCalibration(ATag: TRecorderTag;
+      ADraft: TRecorderCalibration; const AInputUnit: string = ''): Boolean; virtual;
     { Запуск источника }
     procedure Start; virtual;
     { Подготовка железа/транспорта до старта потока сбора. UI использовать нельзя. }
@@ -2045,6 +2051,13 @@ begin
   if (ATag = nil) or (ATag.OwnerRegistry = nil) then Exit;
   ATag.InvalidateCalibrationScale;
   ATag.OwnerRegistry.RebuildScales(ATag);
+end;
+
+function TRecorderDataSourceBase.PrepareCalibration(ATag: TRecorderTag;
+  ADraft: TRecorderCalibration; const AInputUnit: string): Boolean;
+begin
+  { Most sources have no contextual sensor-calibration parameters. }
+  Result := False;
 end;
 
 procedure TRecorderDataSourceManager.PrepareHardwareAll;

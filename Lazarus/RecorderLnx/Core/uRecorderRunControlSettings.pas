@@ -51,7 +51,8 @@ type
 
   TRecorderWinposButtonAction = (
     rwbaOpenDirectory,
-    rwbaRunWinpos
+    rwbaRunWinpos,
+    rwbaRunSignalStudio
   );
 
   { Исключение при некорректных настройках запуска/останова }
@@ -79,6 +80,8 @@ type
     fRecordShareName: string;                      { Имя SMB-ресурса каталога замеров }
     fMeraFilesPath: string;                        { Корень Mera Files: SDB и calibr }
     fWinposButtonAction: TRecorderWinposButtonAction;
+    fWinposProgram: string;
+    fSignalStudioProgram: string;
 
     function ValidateStart(out AMessage: string): Boolean;
     function ValidateStop(out AMessage: string): Boolean;
@@ -158,6 +161,8 @@ type
     property MeraFilesPath: string read fMeraFilesPath write fMeraFilesPath;
     property WinposButtonAction: TRecorderWinposButtonAction
       read fWinposButtonAction write fWinposButtonAction;
+    property WinposProgram: string read fWinposProgram write fWinposProgram;
+    property SignalStudioProgram: string read fSignalStudioProgram write fSignalStudioProgram;
   end;
 
 implementation
@@ -193,6 +198,8 @@ begin
   fRecordShareName := 'USML';
   fMeraFilesPath := RecorderMeraFilesPath;
   fWinposButtonAction := rwbaOpenDirectory;
+  fWinposProgram := '';
+  fSignalStudioProgram := '';
 end;
 
 function TRecorderRunControlSettings.ValidateStart(out AMessage: string): Boolean;
@@ -371,6 +378,8 @@ begin
     end;
     lIni.WriteString('Winpos', 'ButtonAction',
       WinposButtonActionToString(fWinposButtonAction));
+    lIni.WriteString('Winpos', 'WinposProgram', fWinposProgram);
+    lIni.WriteString('Winpos', 'SignalStudioProgram', fSignalStudioProgram);
   finally
     lIni.Free;
   end;
@@ -410,6 +419,8 @@ begin
       fMeraFilesPath := lIni.ReadString('Mera', 'FilesPath', fMeraFilesPath);
     fWinposButtonAction := StringToWinposButtonAction(
       lIni.ReadString('Winpos', 'ButtonAction', ''), fWinposButtonAction);
+    fWinposProgram := lIni.ReadString('Winpos', 'WinposProgram', fWinposProgram);
+    fSignalStudioProgram := lIni.ReadString('Winpos', 'SignalStudioProgram', fSignalStudioProgram);
     SetRecorderMeraFilesPath(fMeraFilesPath);
     fMeraFilesPath := RecorderMeraFilesPath;
   finally
@@ -424,6 +435,7 @@ class function TRecorderRunControlSettings.WinposButtonActionToString(
 begin
   case AAction of
     rwbaRunWinpos: Result := 'RunWinpos';
+    rwbaRunSignalStudio: Result := 'RunSignalStudio';
   else
     Result := 'OpenDirectory';
   end;
@@ -437,6 +449,8 @@ begin
     Result := rwbaOpenDirectory
   else if SameText(Trim(AValue), 'RunWinpos') then
     Result := rwbaRunWinpos
+  else if SameText(Trim(AValue), 'RunSignalStudio') then
+    Result := rwbaRunSignalStudio
   else
     Result := ADefault;
 end;

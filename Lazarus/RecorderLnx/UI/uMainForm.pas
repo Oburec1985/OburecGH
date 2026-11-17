@@ -37,7 +37,7 @@ interface
 
 uses
   Classes, SysUtils, Types, Contnrs, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
-  Grids, Buttons, ImgList, ComCtrls, Math, Menus, LConvEncoding, LCLIntf,
+  Grids, Buttons, ImgList, ComCtrls, Math, Menus, LConvEncoding, LCLIntf, Process,
   StrUtils, DateUtils, fpjson, jsonparser, LMessages,
   {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   uRecorderAppVersion, uRecorderStateMachine, uRecorderRunControlSettings,
@@ -193,6 +193,7 @@ type
     fLatestTagValues: TStringList;                // Буфер последних текстовых значений тегов для отображения
     fLogLines: TStringList;                       // Полная история нижнего журнала с категориями
     fHardwareStatusSourceIds: TStringList;        // Переиспользуемый список источников для UI health snapshot
+    fStatusBorderColor: TColor;
     fUiUpdateTimer: TTimer;                       // Таймер периодического обновления UI из очереди событий
     fCloseRetryTimer: TTimer;
     fCloseCommitted: Boolean;
@@ -211,6 +212,7 @@ type
     fWinposPopupMenu: TPopupMenu;
     fWinposOpenDirItem: TMenuItem;
     fWinposRunItem: TMenuItem;
+    fSignalStudioRunItem: TMenuItem;
     fRecordFrameManager: TRecorderRecordFrameManager; // Менеджер каталогов кадров записи
     fLastRecordFrameDir: string;                  // Последний фактически открытый каталог замера
     fMeraWriter: TRecorderMeraTagWriter;          // Writer MERA files of current record
@@ -363,6 +365,9 @@ type
     procedure EnsureWinposPopupMenu;
     procedure UpdateWinposButtonAction;
     procedure WinposActionClick(Sender: TObject);
+    procedure ConfigureMeraViewer(Sender: TObject);
+    function SelectMeraViewerProgram: Boolean;
+    procedure LaunchMeraViewer(const AFileName: string);
     { Показывает popup-меню операций конфигурации. }
     procedure ShowConfigPopupMenu;
     { Команды popup-меню конфигурации. }
@@ -425,6 +430,8 @@ type
     { Обновляет текстовый индикатор состояния из fRecorder.StateMachine.State. }
     procedure UpdateStateView;
     procedure UpdateHardwareErrorView;
+    procedure PaintStatusBorder(Sender: TObject);
+    procedure SetStatusBorderColor(AColor: TColor);
     { Обновляет текстовый индикатор времени из подсистемы. }
     procedure UpdateTimeView;
     { Единая обработка ошибок команд UI. }
@@ -1147,18 +1154,15 @@ var
 begin
   try
     case fRecorder.RunSettings.WinposButtonAction of
-      rwbaRunWinpos:
+      rwbaRunWinpos, rwbaRunSignalStudio:
         begin
           lMeraFileName := LastRecordedMeraFileName;
           if lMeraFileName = '' then
           begin
-            AddLog('Нет записанного MERA-файла для запуска Winpos.');
+            AddLog('Нет записанного MERA-файла для открытия.');
             Exit;
           end;
-          AddLog(UTF8Encode('Запускаю Winpos для замера: ') + lMeraFileName);
-          if not OpenDocument(lMeraFileName) then
-            AddLog('Не удалось открыть MERA-файл. ' +
-              'Проверьте системную ассоциацию .mera с Winpos.');
+          LaunchMeraViewer(lMeraFileName);
         end;
     else
       lMeasureDir := LastRecordedMeasureDir;
@@ -2846,6 +2850,8 @@ begin
 end;
 
 procedure TMainForm.EnsureWinposPopupMenu;
+var
+  lItem: TMenuItem;
 begin
   if fWinposPopupMenu <> nil then
     Exit;
@@ -2866,6 +2872,20 @@ begin
   fWinposRunItem.OnClick := @WinposActionClick;
   fWinposPopupMenu.Items.Add(fWinposRunItem);
 
+  fSignalStudioRunItem := TMenuItem.Create(fWinposPopupMenu);
+  fSignalStudioRunItem.Caption := 'Запустить SignalStudio';
+  fSignalStudioRunItem.RadioItem := True;
+  fSignalStudioRunItem.GroupIndex := 1;
+  fSignalStudioRunItem.OnClick := @WinposActionClick;
+  fWinposPopupMenu.Items.Add(fSignalStudioRunItem);
+  lItem := TMenuItem.Create(fWinposPopupMenu);
+  lItem.Caption := '-';
+  fWinposPopupMenu.Items.Add(lItem);
+  lItem := TMenuItem.Create(fWinposPopupMenu);
+  lItem.Caption := 'Путь к выбранной программе...';
+  lItem.OnClick := @ConfigureMeraViewer;
+  fWinposPopupMenu.Items.Add(lItem);
+
   btnRunWinpos.PopupMenu := fWinposPopupMenu;
   UpdateWinposButtonAction;
 end;
@@ -2879,12 +2899,16 @@ begin
 
   lRunWinpos := fRecorder.RunSettings.WinposButtonAction = rwbaRunWinpos;
   if fWinposOpenDirItem <> nil then
-    fWinposOpenDirItem.Checked := not lRunWinpos;
+    fWinposOpenDirItem.Checked := fRecorder.RunSettings.WinposButtonAction = rwbaOpenDirectory;
   if fWinposRunItem <> nil then
     fWinposRunItem.Checked := lRunWinpos;
+  if fSignalStudioRunItem <> nil then
+    fSignalStudioRunItem.Checked := fRecorder.RunSettings.WinposButtonAction = rwbaRunSignalStudio;
 
   if lRunWinpos then
     btnRunWinpos.Hint := 'Запустить Winpos для последнего замера'
+  else if fRecorder.RunSettings.WinposButtonAction = rwbaRunSignalStudio then
+    btnRunWinpos.Hint := 'Открыть последний замер в SignalStudio'
   else
     btnRunWinpos.Hint := 'Открыть каталог последнего замера';
 end;
@@ -2896,6 +2920,8 @@ begin
   lOldAction := fRecorder.RunSettings.WinposButtonAction;
   if Sender = fWinposRunItem then
     fRecorder.RunSettings.WinposButtonAction := rwbaRunWinpos
+  else if Sender = fSignalStudioRunItem then
+    fRecorder.RunSettings.WinposButtonAction := rwbaRunSignalStudio
   else
     fRecorder.RunSettings.WinposButtonAction := rwbaOpenDirectory;
 
@@ -2904,12 +2930,142 @@ begin
     UpdateWinposButtonAction;
     if fRecorder.RunSettings.WinposButtonAction = rwbaRunWinpos then
       AddLog('Действие кнопки Winpos: запустить Winpos.')
+    else if fRecorder.RunSettings.WinposButtonAction = rwbaRunSignalStudio then
+      AddLog('Действие кнопки: открыть запись в SignalStudio.')
     else
       AddLog('Действие кнопки Winpos: открыть каталог.');
   except
     fRecorder.RunSettings.WinposButtonAction := lOldAction;
     UpdateWinposButtonAction;
     raise;
+  end;
+end;
+
+function TMainForm.SelectMeraViewerProgram: Boolean;
+var
+  lDialog: TOpenDialog;
+  lProgram: string;
+  lSignalStudio: Boolean;
+begin
+  Result := False;
+  lSignalStudio := fRecorder.RunSettings.WinposButtonAction = rwbaRunSignalStudio;
+  if lSignalStudio then lProgram := fRecorder.RunSettings.SignalStudioProgram
+  else lProgram := fRecorder.RunSettings.WinposProgram;
+  lDialog := TOpenDialog.Create(Self);
+  try
+    if lSignalStudio then lDialog.Title := 'Программа SignalStudio'
+    else lDialog.Title := 'Программа WinПОС';
+    lDialog.FileName := lProgram;
+    lDialog.Filter := 'Программа|*';
+    lDialog.Options := [ofFileMustExist, ofEnableSizing];
+    if not lDialog.Execute then Exit;
+    if lSignalStudio then fRecorder.RunSettings.SignalStudioProgram := lDialog.FileName
+    else fRecorder.RunSettings.WinposProgram := lDialog.FileName;
+    try
+      SaveRunSettings;
+    except
+      if lSignalStudio then fRecorder.RunSettings.SignalStudioProgram := lProgram
+      else fRecorder.RunSettings.WinposProgram := lProgram;
+      raise;
+    end;
+    Result := True;
+  finally
+    lDialog.Free;
+  end;
+end;
+
+procedure TMainForm.ConfigureMeraViewer(Sender: TObject);
+begin
+  if fRecorder.RunSettings.WinposButtonAction = rwbaOpenDirectory then
+  begin
+    ShowMessage('Сначала выберите WinПОС или SignalStudio в меню кнопки.');
+    Exit;
+  end;
+  SelectMeraViewerProgram;
+end;
+
+procedure TMainForm.LaunchMeraViewer(const AFileName: string);
+var
+  lProgram, lPrefix, lArgument, lChunk: string;
+  lProcess, lPathProcess: TProcess;
+  lSignalStudio: Boolean;
+  lIndex, lRead: Integer;
+  lBuffer: array[0..1023] of Char;
+begin
+  lSignalStudio := fRecorder.RunSettings.WinposButtonAction = rwbaRunSignalStudio;
+  if lSignalStudio then lProgram := fRecorder.RunSettings.SignalStudioProgram
+  else lProgram := fRecorder.RunSettings.WinposProgram;
+  if (lProgram = '') and lSignalStudio then
+  begin
+    {$IFDEF MSWINDOWS}
+    lProgram := IncludeTrailingPathDelimiter(SysUtils.GetEnvironmentVariable('ProgramFiles')) +
+      'Mera\SignalStudio\SignalStudio.exe';
+    {$ELSE}
+    lProgram := '/opt/mera/SignalStudio/SignalStudio';
+    {$ENDIF}
+  end;
+  if not FileExists(lProgram) then
+  begin
+    if not SelectMeraViewerProgram then Exit;
+    if lSignalStudio then lProgram := fRecorder.RunSettings.SignalStudioProgram
+    else lProgram := fRecorder.RunSettings.WinposProgram;
+  end;
+  if not FileExists(AFileName) then
+    raise Exception.Create('MERA-файл не найден: ' + AFileName);
+  lProcess := TProcess.Create(nil);
+  try
+    lProcess.Executable := lProgram;
+    lArgument := AFileName;
+    {$IFNDEF MSWINDOWS}
+    if SameText(ExtractFileExt(lProgram), '.desktop') then
+    begin
+      lProcess.Executable := 'gio';
+      lProcess.Parameters.Add('launch');
+      lProcess.Parameters.Add(lProgram);
+    end
+    else if SameText(ExtractFileExt(lProgram), '.exe') then
+    begin
+      lProcess.Executable := 'wine';
+      lProcess.Parameters.Add(lProgram);
+      lIndex := Pos('/drive_c/', lProgram);
+      if lIndex > 0 then
+      begin
+        lPrefix := Copy(lProgram, 1, lIndex - 1);
+        for lIndex := 1 to GetEnvironmentVariableCount do
+          if Copy(GetEnvironmentString(lIndex), 1, 11) <> 'WINEPREFIX=' then
+            lProcess.Environment.Add(GetEnvironmentString(lIndex));
+        lProcess.Environment.Add('WINEPREFIX=' + lPrefix);
+      end;
+      lPathProcess := TProcess.Create(nil);
+      try
+        lPathProcess.Executable := 'winepath';
+        lPathProcess.Environment.Assign(lProcess.Environment);
+        lPathProcess.Parameters.Add('-w');
+        lPathProcess.Parameters.Add(AFileName);
+        lPathProcess.Options := [poUsePipes, poWaitOnExit];
+        lPathProcess.Execute;
+        lArgument := '';
+        repeat
+          lRead := lPathProcess.Output.Read(lBuffer, SizeOf(lBuffer));
+          if lRead > 0 then
+          begin
+            SetString(lChunk, PChar(@lBuffer[0]), lRead);
+            lArgument := lArgument + lChunk;
+          end;
+        until lRead = 0;
+        lArgument := Trim(lArgument);
+        if (lPathProcess.ExitStatus <> 0) or (lArgument = '') then
+          raise Exception.Create('Не удалось преобразовать путь MERA-файла для Wine.');
+      finally
+        lPathProcess.Free;
+      end;
+    end;
+    {$ENDIF}
+    lProcess.Parameters.Add(lArgument);
+    lProcess.Execute;
+    AddLog('Открыт MERA-файл: ' + AFileName + ' — ' + lProgram);
+  finally
+    lProcess.Free;
   end;
 end;
 
@@ -3807,7 +3963,10 @@ procedure TMainForm.SetupStatusBanner;
 var
   lHalf, lStateSize, lTimeSize: Integer;
 begin
-  lHalf := pnRightStatus.ClientHeight div 2;
+  fStatusBorderColor := clNone;
+  pnRightStatus.OnPaint := @PaintStatusBorder;
+  lHalf := Max(0, pnRightStatus.ClientHeight -
+    2 * pnRightStatus.BorderWidth) div 2;
   if lHalf < 24 then
     lHalf := 24;
 
@@ -3977,35 +4136,66 @@ begin
     end;
     lStateText := TRecorderStateMachine.StateToString(
       fRecorder.StateMachine.State);
+    case fRecorder.StateMachine.State of
+      rsStop: pnRightStatus.Color := clSilver;
+      rsPreviewArmed, rsPreview, rsRecordArmed:
+        pnRightStatus.Color := clYellow;
+      rsRecord: pnRightStatus.Color := clLime;
+    end;
+    lbState.Font.Color := clBlack;
+    lbTime.Font.Color := clBlack;
     if (lCount = 0) and (lWarningCount = 0) then
     begin
       lbState.Caption := lStateText;
       lbState.ShowHint := False;
-      case fRecorder.StateMachine.State of
-        rsStop: pnRightStatus.Color := clSilver;
-        rsPreviewArmed, rsPreview, rsRecordArmed:
-          pnRightStatus.Color := clYellow;
-        rsRecord: pnRightStatus.Color := clLime;
-      end;
-      lbState.Font.Color := clBlack;
-      lbTime.Font.Color := clBlack;
+      SetStatusBorderColor(clNone);
       Exit;
     end;
     lbState.Caption := Format('%s  ! %d',
       [lStateText, lCount + lWarningCount]);
     lbState.ShowHint := True;
     if lCount > 0 then
-    begin
-      pnRightStatus.Color := clRed;
-      lbState.Font.Color := clWhite;
-      lbTime.Font.Color := clWhite;
-    end
+      SetStatusBorderColor(clRed)
     else
-    begin
-      pnRightStatus.Color := $0080C0FF;
-      lbState.Font.Color := clBlack;
-      lbTime.Font.Color := clBlack;
+      SetStatusBorderColor($0080C0FF);
+end;
+
+procedure TMainForm.SetStatusBorderColor(AColor: TColor);
+begin
+  if fStatusBorderColor = AColor then Exit;
+  fStatusBorderColor := AColor;
+  pnRightStatus.Invalidate;
+end;
+
+procedure TMainForm.PaintStatusBorder(Sender: TObject);
+var
+  lPenColor: TColor;
+  lPenWidth: Integer;
+  lPenStyle: TPenStyle;
+  lBrushStyle: TBrushStyle;
+  I: Integer;
+begin
+  if fStatusBorderColor = clNone then Exit;
+  with pnRightStatus.Canvas do
+  begin
+    lPenColor := Pen.Color;
+    lPenWidth := Pen.Width;
+    lPenStyle := Pen.Style;
+    lBrushStyle := Brush.Style;
+    try
+      Pen.Color := fStatusBorderColor;
+      Pen.Width := 1;
+      Pen.Style := psSolid;
+      Brush.Style := bsClear;
+      for I := 0 to pnRightStatus.BorderWidth - 1 do
+        Rectangle(I, I, pnRightStatus.Width - I, pnRightStatus.Height - I);
+    finally
+      Pen.Color := lPenColor;
+      Pen.Width := lPenWidth;
+      Pen.Style := lPenStyle;
+      Brush.Style := lBrushStyle;
     end;
+  end;
 end;
 
 procedure TMainForm.ReportSqlDbError;

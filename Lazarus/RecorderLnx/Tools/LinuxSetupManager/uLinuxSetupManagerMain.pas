@@ -19,6 +19,7 @@ type
     fSharePanel: TPanel;
     fConnectPanel: TPanel;
     fMeraAssociationPanel: TPanel;
+    fMeraSignalStudioCheck: TCheckBox;
     fFileAssociationPanel: TPanel;
     fDesktopShortcutPanel: TPanel;
     fAdvancedPanel: TPanel;
@@ -180,18 +181,21 @@ function WolHelp: string;
 begin
   Result :=
     'Что делает:' + LineEnding +
-    'Включает Wake-on-LAN (magic packet) для интерфейса enp3s0 сразу и после ' +
-    'каждой перезагрузки.' + LineEnding + LineEnding +
+    'Включает Wake-on-LAN (magic packet) для единственного подключённого ' +
+    'проводного интерфейса с IPv4 сейчас и после каждой перезагрузки. ' +
+    'Если подходящих интерфейсов несколько, необходимо выбрать интерфейс ' +
+    'в команде явно.' + LineEnding + LineEnding +
     'Команда:' + LineEnding +
     'sudo /usr/local/sbin/recorderlnx-configure-wol' + LineEnding + LineEnding +
-    'Прямая команда без сохранения после перезагрузки:' + LineEnding +
-    'sudo ethtool -s enp3s0 wol g' + LineEnding + LineEnding +
+    'Явный выбор интерфейса:' + LineEnding +
+    'sudo /usr/local/sbin/recorderlnx-configure-wol --interface eno1' +
+    LineEnding + LineEnding +
     'Что изменяется в системе:' + LineEnding +
-    '• ethtool -s enp3s0 wol g включает WOL в сетевом адаптере;' + LineEnding +
+    '• ethtool включает WOL в выбранном сетевом адаптере;' + LineEnding +
     '• создаётся /etc/systemd/system/recorderlnx-wol.service;' + LineEnding +
     '• systemctl enable добавляет автозапуск службы в multi-user.target.' +
     LineEnding + LineEnding +
-    'Проверка: ethtool enp3s0 | grep Wake-on; ' +
+    'Проверка: ethtool ИМЯ_ИНТЕРФЕЙСА | grep Wake-on; ' +
     'systemctl status recorderlnx-wol.service; ' +
     'systemctl is-enabled recorderlnx-wol.service.' + LineEnding +
     'Утилита не изменяет настройки WOL в BIOS/UEFI.';
@@ -267,21 +271,10 @@ function MeraAssociationHelp: string;
 begin
   Result :=
     'Что делает:' + LineEnding +
-    'Назначает WinПОС через Wine программой по умолчанию для файлов *.mera. ' +
-    'После настройки двойной щелчок по замеру и команда OpenDocument из ' +
-    'RecorderLnx передают выбранный файл в WinPOS.' + LineEnding + LineEnding +
-    'Команда:' + LineEnding +
-    'sudo /usr/local/sbin/recorderlnx-associate-mera-winpos' +
-    LineEnding + LineEnding +
-    'Что изменяется в системе:' + LineEnding +
-    '• MIME-тип application/x-mera-measurement описывается в ' +
-    '/usr/share/mime/packages/recorderlnx-mera.xml;' + LineEnding +
-    '• обработчик создаётся в /usr/share/applications/recorderlnx-winpos.desktop;' +
-    LineEnding +
-    '• launcher /usr/local/bin/recorderlnx-open-mera-winpos запускает ' +
-    '~/.wine/drive_c/Program Files (x86)/MERA/WinPOS/WinPos.exe;' + LineEnding +
-    '• выбор по умолчанию сохраняется для текущего пользователя в ' +
-    '~/.config/mimeapps.list.' + LineEnding + LineEnding +
+    'Назначает программу по умолчанию для файлов *.mera. Установите галку, ' +
+    'чтобы открывать их в SignalStudio; снимите её для WinПОС через Wine. ' +
+    'Нажмите «Назначить программу», чтобы применить выбор. Ассоциация ' +
+    'сохраняется для текущего пользователя.' + LineEnding + LineEnding +
     'Проверка: xdg-mime query default application/x-mera-measurement; ' +
     'xdg-mime query filetype "/путь/к/замеру.mera"';
 end;
@@ -367,7 +360,7 @@ begin
   fFunctionList.Items.Add('Wake-on-LAN');
   fFunctionList.Items.Add('Опубликовать каталог');
   fFunctionList.Items.Add('Подключить сетевой ресурс');
-  fFunctionList.Items.Add('Открывать .mera в WinПОС');
+  fFunctionList.Items.Add('Открывать .mera');
   fFunctionList.Items.Add('Ассоциация файла с программой');
   fFunctionList.Items.Add('Программы и автозапуск');
   fFunctionList.Items.Add('Сеть и маршруты');
@@ -444,7 +437,8 @@ begin
   fWolPanel.SetBounds(0, 0, 535, 265);
   fWolPanel.Align := alClient;
   fWolPanel.BevelOuter := bvNone;
-  AddLabel(Self, fWolPanel, 16, 28, 490, 'Сетевой интерфейс: enp3s0');
+  AddLabel(Self, fWolPanel, 16, 28, 490,
+    'Проводной интерфейс определяется автоматически');
   AddButton(Self, fWolPanel, 190, 72, 180, 'Включить Wake-on-LAN',
     @EnableWolClick);
   fSharePanel := TPanel.Create(Self);
@@ -535,9 +529,13 @@ begin
   fMeraAssociationPanel.Align := alClient;
   fMeraAssociationPanel.BevelOuter := bvNone;
   AddLabel(Self, fMeraAssociationPanel, 16, 28, 490,
-    'Программа для файлов *.mera: WinПОС через Wine');
-  AddButton(Self, fMeraAssociationPanel, 150, 72, 240,
-    'Назначить WinПОС', @AssociateMeraClick);
+    'Программа для файлов *.mera');
+  fMeraSignalStudioCheck := TCheckBox.Create(Self);
+  fMeraSignalStudioCheck.Parent := fMeraAssociationPanel;
+  fMeraSignalStudioCheck.SetBounds(16, 62, 380, 28);
+  fMeraSignalStudioCheck.Caption := 'Открывать в SignalStudio';
+  AddButton(Self, fMeraAssociationPanel, 150, 104, 240,
+    'Назначить программу', @AssociateMeraClick);
   fFileAssociationPanel := TPanel.Create(Self);
   fFileAssociationPanel.Parent := lContentPanel;
   fFileAssociationPanel.SetBounds(0, 0, 535, 265);
@@ -661,6 +659,7 @@ begin
 end;
 
 procedure TLinuxSetupManagerForm.FunctionSelect(Sender: TObject; User: Boolean);
+var MeraDefault: string;
 begin
   fNamePanel.Visible := fFunctionList.ItemIndex = 0;
   fWolPanel.Visible := fFunctionList.ItemIndex = 1;
@@ -684,7 +683,13 @@ begin
       fDescriptionMemo.Text := ConnectHelp;
       RefreshShares;
     end;
-    4: fDescriptionMemo.Text := MeraAssociationHelp;
+    4: begin
+      fDescriptionMemo.Text := MeraAssociationHelp;
+      if CaptureProcess('xdg-mime', ['query', 'default',
+        'application/x-mera-measurement'], MeraDefault) then
+        fMeraSignalStudioCheck.Checked :=
+          SameText(Trim(MeraDefault), 'recorderlnx-signalstudio.desktop');
+    end;
     5: fDescriptionMemo.Text := FileAssociationHelp;
     6: begin
       fDescriptionMemo.Text := DesktopShortcutHelp;
@@ -1193,7 +1198,12 @@ end;
 
 procedure TLinuxSetupManagerForm.AssociateMeraClick(Sender: TObject);
 begin
-  if RunHelper(CMeraAssociationHelper) then
+  if fMeraSignalStudioCheck.Checked then begin
+    if RunHelper(CMeraAssociationHelper, 'signalstudio') then
+      fStatusLabel.Caption := 'Файлы .mera назначены SignalStudio.'
+    else
+      fStatusLabel.Caption := 'Не удалось назначить SignalStudio для файлов .mera.';
+  end else if RunHelper(CMeraAssociationHelper) then
     fStatusLabel.Caption := 'Файлы .mera назначены WinПОС через Wine.'
   else
     fStatusLabel.Caption := 'Не удалось назначить WinПОС для файлов .mera.';
@@ -1727,9 +1737,9 @@ procedure TLinuxSetupManagerForm.EnableWolClick(Sender: TObject);
 begin
   if RunHelper(CWolHelper) then
     fStatusLabel.Caption :=
-      'Wake-on-LAN включён для enp3s0 и сохранён после перезагрузки.'
+      'Wake-on-LAN включён и сохранён после перезагрузки.'
   else
-    fStatusLabel.Caption := 'Не удалось включить Wake-on-LAN для enp3s0.';
+    fStatusLabel.Caption := 'Не удалось включить Wake-on-LAN.';
 end;
 
 end.

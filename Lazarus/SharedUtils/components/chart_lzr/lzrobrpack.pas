@@ -9,11 +9,11 @@ interface
 
 uses
   uSharedColorCheckTable, uOglChart, uOglChartBaseObj, uOglChartDrawObj, 
-  uOglChartPage, uOglChartAxis, uOglChartTrend, uOglChartTextLabel, 
-  uOglChartTextLabelTests, uOglChartChart, uOglChartMng, uOglChartModel, 
-  uOglChartRenderer, uOglChartFontMng, uOglChartLog, uOglChartSerializer, 
-  uOglChartTypes, uOglChartColors, uOglChartFrameListener, 
-  uOglChartSelectListener, uOglChartPanZoomListener, 
+  uOglChartPage, uOglChartAxis, uOglChartTrend, uOglChartMappedTrend, 
+  uOglChartTextLabel, uOglChartTextLabelTests, uOglChartChart, uOglChartMng, 
+  uOglChartModel, uOglChartRenderer, uOglChartFontMng, uOglChartLog, 
+  uOglChartSerializer, uOglChartTypes, uOglChartColors, 
+  uOglChartFrameListener, uOglChartSelectListener, uOglChartPanZoomListener, 
   uOglChartPageGeometryListener, uOglChartVertexEditListener, 
   uOglChartLabelEditListener, LazarusPackageIntf;
 

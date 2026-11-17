@@ -147,7 +147,8 @@ type
     procedure ApplyControlOwner(const AInstanceId, AOwnerId, AClaimId: string);
     function ApplyHeartbeat(AData: TJSONObject): TJSONObject;
     function AddRecordingEvent(AData: TJSONObject): TJSONObject;
-    function EnqueueCommand(AData: TJSONObject): TJSONObject;
+    function EnqueueCommand(AData: TJSONObject): TJSONObject; overload;
+    function EnqueueCommand(AData: TJSONObject; const AVerifiedSqlPath: string): TJSONObject; overload;
     function NextCommand(const AInstanceId: string): TJSONObject;
     function CompleteCommand(AData: TJSONObject): TJSONObject;
     function WorkstationCommandStatus(const ACommandId: string): TJSONObject;
@@ -625,7 +626,6 @@ begin
     LoadIgnoredHostsLocked;
     LoadStoredHosts;
     LoadSqlCommandsLocked;
-    SaveHostsLocked;
   finally
     fLock.Release;
   end;
@@ -642,7 +642,7 @@ begin
     TObject(fIgnoredHosts[lIndex]).Free;
   fIgnoredHosts.Clear;
   if not FileExists(fIgnoredHostsFileName) then Exit;
-  BeginCoordinatorConfigAccess;
+  BeginCoordinatorConfigAccess(fIgnoredHostsFileName);
   lIni := TIniFile.Create(fIgnoredHostsFileName);
   try
     lCount := lIni.ReadInteger('ignored_hosts', 'count', 0);
@@ -670,14 +670,14 @@ procedure TCoordinatorModel.SaveIgnoredHostsLocked;
 var
   lHost: TCoordinatorHost;
   lIndex: Integer;
-  lIni: TIniFile;
+  lIni: TCoordinatorBufferedIni;
   lSection: string;
   lSections: TStringList;
 begin
   if fIgnoredHostsFileName = '' then Exit;
   ForceDirectories(ExtractFileDir(fIgnoredHostsFileName));
-  BeginCoordinatorConfigAccess;
-  lIni := TIniFile.Create(fIgnoredHostsFileName);
+  BeginCoordinatorConfigAccess(fIgnoredHostsFileName);
+  lIni := TCoordinatorBufferedIni.Create(fIgnoredHostsFileName);
   lSections := TStringList.Create;
   try
     lIni.ReadSections(lSections);
@@ -696,7 +696,7 @@ begin
       lIni.WriteString(lSection, 'name', lHost.HostName);
       lIni.WriteString(lSection, 'mac', lHost.MacAddress);
     end;
-    lIni.UpdateFile;
+    lIni.Commit;
   finally
     lSections.Free;
     lIni.Free;
@@ -1735,12 +1735,20 @@ begin
 end;
 
 function TCoordinatorModel.EnqueueCommand(AData: TJSONObject): TJSONObject;
+begin
+  Result := EnqueueCommand(AData, '');
+end;
+
+function TCoordinatorModel.EnqueueCommand(AData: TJSONObject;
+  const AVerifiedSqlPath: string): TJSONObject;
 var
   lCommand: TCoordinatorCommand;
   lHost: TCoordinatorHost;
   lTarget, lCorrelation, lAddress: string;
   lPayload: TJSONData;
   lPayloadJson: string;
+  lSqlPayload: TJSONObject;
+  lSkipped: TJSONArray;
   lIndex, lCount, lFirstNew: Integer;
   lIsSql: Boolean;
 begin
@@ -1771,11 +1779,23 @@ begin
     lIsSql := SameText(JsonString(AData, 'command', 'status'),
       'config.sql_database.set');
     if lIsSql and (lPayload is TJSONObject) then
+    begin
       lPayloadJson := SqlPayloadForServerLocked(TJSONObject(lPayload));
+      if AVerifiedSqlPath <> '' then
+      begin
+        lSqlPayload := TJSONObject(GetJSON(lPayloadJson));
+        try
+          lSqlPayload.Delete('server_database');
+          lSqlPayload.Add('server_database', AVerifiedSqlPath);
+          lPayloadJson := lSqlPayload.AsJSON;
+        finally lSqlPayload.Free end;
+      end;
+    end;
     lFirstNew := fCommands.Count;
     if lTarget = '*' then
     begin
       lCount := 0;
+      lSkipped := TJSONArray.Create;
       for lIndex := 0 to fHosts.Count - 1 do
       begin
         lHost := TCoordinatorHost(fHosts[lIndex]);
@@ -1783,7 +1803,11 @@ begin
           (SameText(JsonString(AData, 'command', ''), 'recording.start') or
            SameText(JsonString(AData, 'command', ''), 'recording.start_at')) then Continue;
         if (ControlId <> '') and ((lHost.ControlOwner <> ControlId) or
-          (lHost.ControlClaim = '')) then Continue;
+          (lHost.ControlClaim = '')) then
+        begin
+          lSkipped.Add(lHost.Address + ' (' + lHost.InstanceId + ')');
+          Continue;
+        end;
         lCommand := TCoordinatorCommand.Create;
         lCommand.CommandId := NewId;
         lCommand.InstanceId := TCoordinatorHost(fHosts[lIndex]).InstanceId;
@@ -1800,6 +1824,7 @@ begin
       try
         SaveSqlCommandsLocked;
       except
+        lSkipped.Free;
         while fCommands.Count > lFirstNew do
         begin
           TObject(fCommands[fCommands.Count - 1]).Free;
@@ -1811,6 +1836,7 @@ begin
       Result.Add('result_code', 'noError');
       Result.Add('correlation_id', lCorrelation);
       Result.Add('queued_count', lCount);
+      Result.Add('skipped_hosts', lSkipped);
       Exit;
     end;
     lHost := FindHost(lTarget);
@@ -2081,10 +2107,13 @@ function TCoordinatorModel.CommandGroupStatus(
 var
   lCommand: TCoordinatorCommand;
   lIndex, lTotal, lCompleted, lFailed: Integer;
+  lDetails: TJSONArray;
+  lDetail: TJSONObject;
 begin
   lTotal := 0;
   lCompleted := 0;
   lFailed := 0;
+  lDetails := TJSONArray.Create;
   fLock.Acquire;
   try
     for lIndex := 0 to fCommands.Count - 1 do
@@ -2092,6 +2121,12 @@ begin
       lCommand := TCoordinatorCommand(fCommands[lIndex]);
       if not SameText(lCommand.CorrelationId, ACorrelationId) then Continue;
       Inc(lTotal);
+      lDetail := TJSONObject.Create;
+      lDetail.Add('instance_id', lCommand.InstanceId);
+      lDetail.Add('state', lCommand.State);
+      lDetail.Add('result_code', lCommand.ResultCode);
+      lDetail.Add('result_text', lCommand.ResultText);
+      lDetails.Add(lDetail);
       if SameText(lCommand.State, 'completed') or
          SameText(lCommand.State, 'cancelled') then
       begin
@@ -2103,6 +2138,7 @@ begin
     Result.Add('total', lTotal);
     Result.Add('completed', lCompleted);
     Result.Add('failed', lFailed);
+    Result.Add('details', lDetails);
   finally
     fLock.Release;
   end;

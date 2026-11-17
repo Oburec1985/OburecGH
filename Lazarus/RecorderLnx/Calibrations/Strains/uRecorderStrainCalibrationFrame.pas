@@ -11,6 +11,7 @@ uses
 
 type
   TRecorderStrainCalibrationFrame = class(TFrame)
+    gbResult: TGroupBox;
     cbExcitationKind, cbInputUnit, cbOutputUnit, cbScheme: TComboBox;
     edDeltaT, edExcitation, edExpansion, edGaugeFactor, edMaxStrain,
       edName, edPoisson, edResistance, edTcr, edYoung: TEdit;

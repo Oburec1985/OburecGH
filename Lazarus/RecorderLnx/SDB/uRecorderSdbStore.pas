@@ -5,7 +5,8 @@ unit uRecorderSdbStore;
 
   Original Recorder accesses SDB through Windows COM interfaces. The on-disk
   contract is portable: a root descriptor (sdb.xml), folder descriptors and a
-  pair of XML metadata plus CSV points per scale. This unit is read-only.
+  pair of XML metadata plus CSV points per scale, or native JSON.
+  Library editing operations stay here, separate from the picker UI.
 }
 
 {$mode objfpc}{$H+}
@@ -81,6 +82,8 @@ function RecorderSdbRenameCalibration(const AKey, ANewName: string;
   out AError: string): Boolean;
 function RecorderSdbCopyCalibration(const ASourceKey, ADestinationFolderKey: string;
   out ACreatedKey, AError: string): Boolean;
+function RecorderSdbDeleteCalibration(const AKey: string;
+  out AError: string): Boolean;
 
 function RecorderSdbNodeDisplayName(ANode: TRecorderSdbNode): string;
 function RecorderSdbNodeDisplayDescription(ANode: TRecorderSdbNode): string;
@@ -94,6 +97,64 @@ uses
 
 function RecorderSdbTryLoadScaleFromPaths(const AKey, AXmlPath, ACsvPath: string;
   out AInfo: TSdbScaleInfo): Boolean; forward;
+
+function RecorderSdbDeleteCalibration(const AKey: string;
+  out AError: string): Boolean;
+var
+  lPaths, lBackups: array[0..2] of string;
+  lRoot, lKey, lBackupDir: string;
+  lId: TGuid;
+  I, J, lCount: Integer;
+begin
+  Result := False;
+  AError := '';
+  lKey := RecorderSdbNormalizeKey(AKey);
+  lRoot := IncludeTrailingPathDelimiter(ExpandFileName(RecorderSdbRootDir));
+  lPaths[0] := RecorderSdbScaleJsonPath(lKey);
+  lPaths[1] := RecorderSdbScaleXmlPath(lKey);
+  lPaths[2] := RecorderSdbScaleCsvPath(lKey);
+  lCount := 0;
+  for I := 0 to High(lPaths) do
+  begin
+    if (lPaths[I] = '') or
+      not StartsText(lRoot, ExpandFileName(lPaths[I])) then
+    begin
+      AError := 'Недопустимый ключ ГХ.';
+      Exit;
+    end;
+    if FileExistsUTF8(lPaths[I]) then Inc(lCount);
+  end;
+  if lCount = 0 then
+  begin
+    AError := 'Файлы выбранной ГХ не найдены в БДГХ.';
+    Exit;
+  end;
+  { Remove all representations together. Keep a recoverable copy outside
+    SDB so it cannot reappear as a calibration after the tree is reloaded. }
+  CreateGUID(lId);
+  lBackupDir := IncludeTrailingPathDelimiter(RecorderMeraFilesPath) +
+    'backup' + PathDelim + 'SDB-deleted' + PathDelim + GUIDToString(lId) + PathDelim;
+  if not ForceDirectoriesUTF8(lBackupDir) then
+  begin
+    AError := 'Не удалось создать каталог для удаляемой ГХ.';
+    Exit;
+  end;
+  for I := 0 to High(lPaths) do
+  begin
+    if not FileExistsUTF8(lPaths[I]) then Continue;
+    lBackups[I] := lBackupDir + ExtractFileName(lPaths[I]);
+    if not RenameFileUTF8(lPaths[I], lBackups[I]) then
+    begin
+      AError := 'Не удалось удалить файл ГХ: ' + lPaths[I];
+      for J := I - 1 downto 0 do
+        if (lBackups[J] <> '') and FileExistsUTF8(lBackups[J]) and
+          not RenameFileUTF8(lBackups[J], lPaths[J]) then
+          AError := AError + LineEnding + 'Не удалось восстановить: ' + lPaths[J];
+      Exit;
+    end;
+  end;
+  Result := True;
+end;
 
 function RecorderSdbRootDir: string;
 var

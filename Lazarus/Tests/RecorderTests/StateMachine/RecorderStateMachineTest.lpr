@@ -1,6 +1,7 @@
 program RecorderStateMachineTest;
 
 {$mode objfpc}{$H+}
+{$codepage UTF8}
 
 uses
   SysUtils,
@@ -77,6 +78,9 @@ begin
     lSaved.DisplayBufferMs := 1250;
     lSaved.DataUpdateMs := 200;
     lSaved.RecordRootDir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'recorder-mera-records';
+    lSaved.WinposButtonAction := rwbaRunSignalStudio;
+    lSaved.WinposProgram := 'C:\Program Files\Мера\WinПОС\WinPos.exe';
+    lSaved.SignalStudioProgram := '/opt/Мера/Signal Studio/SignalStudio';
     lSaved.SaveToFile(lFileName);
 
     lLoaded.LoadFromFile(lFileName);
@@ -94,6 +98,42 @@ begin
     AssertEquals(lLoaded.DisplayBufferMs, 1250, 'loaded DisplayBufferMs');
     AssertEquals(lLoaded.DataUpdateMs, 200, 'loaded DataUpdateMs');
     AssertEquals(lLoaded.RecordRootDir, lSaved.RecordRootDir, 'loaded RecordRootDir');
+    if lLoaded.WinposButtonAction <> rwbaRunSignalStudio then
+      raise Exception.Create('loaded SignalStudio button action mismatch');
+    AssertEquals(lLoaded.WinposProgram, lSaved.WinposProgram,
+      'loaded Winpos program with spaces and Unicode');
+    AssertEquals(lLoaded.SignalStudioProgram, lSaved.SignalStudioProgram,
+      'loaded SignalStudio program with spaces and Unicode');
+
+    lSaved.WinposButtonAction := rwbaRunWinpos;
+    lSaved.SaveToFile(lFileName);
+    lLoaded.LoadFromFile(lFileName);
+    if lLoaded.WinposButtonAction <> rwbaRunWinpos then
+      raise Exception.Create('loaded Winpos button action mismatch');
+    lSaved.WinposButtonAction := rwbaOpenDirectory;
+    lSaved.SaveToFile(lFileName);
+    lLoaded.LoadFromFile(lFileName);
+    if lLoaded.WinposButtonAction <> rwbaOpenDirectory then
+      raise Exception.Create('loaded directory button action mismatch');
+
+    if TRecorderRunControlSettings.StringToWinposButtonAction('RunWinpos',
+      rwbaRunSignalStudio) <> rwbaRunWinpos then
+      raise Exception.Create('legacy RunWinpos action mapping changed');
+    if TRecorderRunControlSettings.StringToWinposButtonAction('OpenDirectory',
+      rwbaRunSignalStudio) <> rwbaOpenDirectory then
+      raise Exception.Create('legacy OpenDirectory action mapping changed');
+    if TRecorderRunControlSettings.StringToWinposButtonAction('RunSignalStudio',
+      rwbaOpenDirectory) <> rwbaRunSignalStudio then
+      raise Exception.Create('SignalStudio action mapping mismatch');
+    if TRecorderRunControlSettings.StringToWinposButtonAction('unknown future action',
+      rwbaRunWinpos) <> rwbaRunWinpos then
+      raise Exception.Create('unknown action did not retain caller fallback');
+
+    lLoaded.ResetDefaults;
+    AssertEquals(lLoaded.WinposProgram, '', 'reset Winpos program');
+    AssertEquals(lLoaded.SignalStudioProgram, '', 'reset SignalStudio program');
+    if lLoaded.WinposButtonAction <> rwbaOpenDirectory then
+      raise Exception.Create('reset button action mismatch');
 
     Writeln('Run control settings save/load test passed.');
   finally

@@ -638,13 +638,35 @@ procedure T3dOpenGLRenderer.DrawShape(ANode: T3dNode);
 var
   I, J: Integer;
   P: T3dVector;
+  PreviousDepth:GLint; CursorIntersection,CursorFill:Boolean;
 begin
   if ANode = nil then
     Exit;
+  CursorIntersection:=ANode.Name='Plot cursor intersections';
+  CursorFill:=ANode.Name='Plot cursor fills';
+  if CursorIntersection then begin glGetIntegerv(GL_DEPTH_FUNC,@PreviousDepth); glDepthFunc(GL_LEQUAL) end;
   glPushMatrix;
   glMultMatrixf(@ANode.WorldTransform[0]);
   glDisable(GL_LIGHTING);
-  glColor3f(0.2, 0.85, 1);
+  { Draw the area below each clipped cursor-section segment in its own
+    coordinate plane. Depth testing stays enabled; translucent fragments do
+    not write depth, so the section line remains visible. }
+  if CursorFill then begin
+    glPushAttrib(GL_ENABLE_BIT or GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT or GL_CURRENT_BIT);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_CULL_FACE); glDepthMask(GL_FALSE); glColor4f(0,0,0,0.28);
+    glBegin(GL_QUADS);
+    for I:=0 to High(ANode.ShapeLines) do
+      if Length(ANode.ShapeLines[I].Points)=2 then begin
+        P:=ANode.ShapeLines[I].Points[0]; glVertex3f(P.X,-2,P.Z); glVertex3f(P.X,P.Y,P.Z);
+        P:=ANode.ShapeLines[I].Points[1]; glVertex3f(P.X,P.Y,P.Z); glVertex3f(P.X,-2,P.Z);
+      end;
+    glEnd; glPopAttrib; glPopMatrix; Exit;
+  end;
+  if ANode.HasColorOverride then
+    glColor3ub(ANode.ColorOverride.R, ANode.ColorOverride.G, ANode.ColorOverride.B)
+  else
+    glColor3f(0.2, 0.85, 1);
   glLineWidth(2);
   for I := 0 to High(ANode.ShapeLines) do
   begin
@@ -654,24 +676,40 @@ begin
       glBegin(GL_LINE_LOOP)
     else
       glBegin(GL_LINE_STRIP);
-    for J := 0 to High(ANode.ShapeLines[I].Points) do
-    begin
-      P := ANode.ShapeLines[I].Points[J];
-      glVertex3f(P.X, P.Y, P.Z);
-    end;
+    if Length(ANode.ShapeLines[I].RenderPoints)>0 then begin
+      for J:=0 to High(ANode.ShapeLines[I].RenderPoints) do begin
+        P:=ANode.ShapeLines[I].RenderPoints[J];
+        if Length(ANode.ShapeLines[I].RenderColors)=Length(ANode.ShapeLines[I].RenderPoints) then
+          with ANode.ShapeLines[I].RenderColors[J] do glColor3ub(R,G,B);
+        glVertex3f(P.X,P.Y,P.Z);
+      end;
+    end else
+      for J := 0 to High(ANode.ShapeLines[I].Points) do begin
+        P := ANode.ShapeLines[I].Points[J];
+        if Length(ANode.ShapeLines[I].Colors)=Length(ANode.ShapeLines[I].Points) then
+          with ANode.ShapeLines[I].Colors[J] do glColor3ub(R,G,B);
+        glVertex3f(P.X, P.Y, P.Z);
+      end;
     glEnd;
   end;
-  glPointSize(5);
-  glColor3f(0.2, 0.45, 1);
-  glBegin(GL_POINTS);
-  for I := 0 to High(ANode.ShapeLines) do
-    for J := 0 to High(ANode.ShapeLines[I].Points) do
-    begin
-      P := ANode.ShapeLines[I].Points[J];
-      glVertex3f(P.X, P.Y, P.Z);
-    end;
-  glEnd;
+  if not ANode.HasRenderOverride or ANode.DrawPointsOverride then
+  begin
+    glPointSize(5);
+    if ANode.HasColorOverride then
+      glColor3ub(ANode.ColorOverride.R, ANode.ColorOverride.G, ANode.ColorOverride.B)
+    else
+      glColor3f(0.2, 0.45, 1);
+    glBegin(GL_POINTS);
+    for I := 0 to High(ANode.ShapeLines) do
+      for J := 0 to High(ANode.ShapeLines[I].Points) do
+      begin
+        P := ANode.ShapeLines[I].Points[J];
+        glVertex3f(P.X, P.Y, P.Z);
+      end;
+    glEnd;
+  end;
   glPopMatrix;
+  if CursorIntersection then glDepthFunc(PreviousDepth);
 end;
 
 procedure T3dOpenGLRenderer.DrawPointCloudOverlays(AScene:T3dScene;
@@ -783,7 +821,7 @@ var
   Mesh:T3dMeshData;
   SourceNode:T3dNode;
 begin
-  if (AScene=nil) or (ANode=nil) then Exit;
+  if (AScene=nil) or (ANode=nil) or ANode.Hidden then Exit;
   case ANode.Kind of
     nkMesh:
       begin

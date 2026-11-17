@@ -84,3 +84,6 @@ installer/RecorderLnx/update-kip-arm.local.psd1
 
 # Node.js dependencies
 node_modules/
+
+# SignalStudio is maintained in its own repository
+/Lazarus/SignalStudio/

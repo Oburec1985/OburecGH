@@ -14,7 +14,7 @@ unit uOglChartTrend;
 interface
 
 uses
-  Classes, SysUtils, Math, uOglChartTypes, uOglChartDrawObj, uOglChartAxis,
+  Classes, SysUtils, Math, fpjson, uOglChartTypes, uOglChartDrawObj, uOglChartAxis,
   uSharedQueue;
 
 type
@@ -68,12 +68,15 @@ type
     fStipplePattern: Word;
     fDrawLine: Boolean;
     fDrawMarkers: Boolean;
+    fShowVerticalLines: Boolean;
     fMarkerSize: Single;
 
     function GetPoint(AIndex: Integer): TChartPoint;
     function GetPointCount: Integer;
   public
     procedure AssignDefaultProperties; override;
+    procedure SaveJsonAttributes(AJson:TJSONObject); override;
+    procedure LoadJsonAttributes(AJson:TJSONObject); override;
     // Очищает все точки серии и сбрасывает кэш списка OpenGL
     procedure ClearPoints;
     // Добавление одной точки в конец серии
@@ -89,6 +92,7 @@ type
     property StipplePattern: Word read fStipplePattern write fStipplePattern;
     property DrawLine: Boolean read fDrawLine write fDrawLine;
     property DrawMarkers: Boolean read fDrawMarkers write fDrawMarkers;
+    property ShowVerticalLines:Boolean read fShowVerticalLines write fShowVerticalLines;
     property MarkerSize: Single read fMarkerSize write fMarkerSize;
   end;
 
@@ -231,6 +235,7 @@ begin
   fStipplePattern := 0;
   fDrawLine := True;
   fDrawMarkers := False;
+  fShowVerticalLines := False;
   fMarkerSize := 3.0;
   SetLength(fPoints, 0);
   fPointCount := 0;
@@ -244,6 +249,19 @@ end;
 function cLineSeries.GetPointCount: Integer;
 begin
   Result := fPointCount;
+end;
+
+procedure cLineSeries.SaveJsonAttributes(AJson:TJSONObject);
+begin
+  inherited SaveJsonAttributes(AJson);
+  AJson.Add('ShowVerticalLines',fShowVerticalLines);
+end;
+
+procedure cLineSeries.LoadJsonAttributes(AJson:TJSONObject);
+begin
+  inherited LoadJsonAttributes(AJson);
+  if (AJson<>nil) and (AJson.IndexOfName('ShowVerticalLines')>=0) then
+    fShowVerticalLines:=AJson.Booleans['ShowVerticalLines'];
 end;
 
 procedure cLineSeries.ClearPoints;

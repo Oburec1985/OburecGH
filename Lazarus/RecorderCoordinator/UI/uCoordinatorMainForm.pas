@@ -9,8 +9,9 @@ uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, StdCtrls, Buttons, ComCtrls,
   Menus,
   ExtCtrls, Grids, DateTimePicker, Spin, fpjson, uCoordinatorModel,
-  uCoordinatorConfig, uCoordinatorHttpServer, uCoordinatorSqlEventStore,
-  uRecorderSqlDbTypes, uCoordinatorHostAgentClient, uCoordinatorBackup;
+  uCoordinatorConfig, uCoordinatorHostStore, uCoordinatorHttpServer, uCoordinatorSqlEventStore,
+  uRecorderSqlDbTypes, uCoordinatorHostAgentClient, uCoordinatorBackup,
+  uCoordinatorDbStatus;
 
 type
 
@@ -69,6 +70,7 @@ type
     lblEventsTo: TLabel;
     lblHostName: TLabel;
     lblDatabaseHost: TLabel;
+    lblDatabaseStatus: TLabel;
     lblSelectedHost: TLabel;
     lblStorageHost: TLabel;
     lblStorageKind: TLabel;
@@ -121,6 +123,7 @@ type
     procedure cbStartAllOnAnyRecordingChange(Sender: TObject);
     procedure dtpEventsToChange(Sender: TObject);
     procedure edtSelectedHostChange(Sender: TObject);
+    procedure edtDatabaseHostChange(Sender: TObject);
     procedure ServiceEditorEditingDone(Sender: TObject);
     procedure StorageEditorEditingDone(Sender: TObject);
     procedure FormCreate(Sender: TObject);
@@ -144,6 +147,7 @@ type
     fEventsToFollowsNow: Boolean;
     fEditorHostId: string;
     fSdbSyncRunning: Boolean;
+    fSdbSkippedHosts: string;
     fBackupRunning: Boolean;
     fBackupButton: TButton;
     fSdbConfigRequestPending: Boolean;
@@ -152,6 +156,12 @@ type
     fSqlAllowedGetCommandId: string;
     fSqlAllowedStopCorrelation: string;
     fPendingSqlAllowedNames: TStringList;
+    fSqlPathGroups: TStringList;
+    fDbStatus: TDbStatusManager;
+    fDbStatusBusy: Boolean;
+    fDbStatusNext: QWord;
+    procedure DbStatusCompleted(const AHost, AError: string; AChannels, ABytes: Int64);
+    procedure RefreshDbStatus;
     procedure AddLog(const AText: string);
     procedure CreateHostContextMenu;
     procedure HostActionsClick(Sender: TObject);
@@ -174,6 +184,10 @@ type
       AAction: TCoordinatorHostAgentAction);
     function ClaimHost(AHost: TJSONObject): Boolean;
     procedure HostActionCompleted(Sender: TObject;
+      AAction: TCoordinatorHostAgentAction;
+      const AHost, AResponse: string; AHttpStatus: Integer;
+      const AError: string);
+    procedure SqlServerPathCompleted(Sender: TObject;
       AAction: TCoordinatorHostAgentAction;
       const AHost, AResponse: string; AHttpStatus: Integer;
       const AError: string);
@@ -380,11 +394,13 @@ begin
   fBackupButton.OnClick := @BackupButtonClick;
   OnCloseQuery := @BackupCloseQuery;
   fModel := TCoordinatorModel.Create;
+  fDbStatus := TDbStatusManager.Create(@DbStatusCompleted);
   fPendingSqlAllowedNames := TStringList.Create;
+  fSqlPathGroups := TStringList.Create;
   fPendingSqlAllowedNames.CaseSensitive := False;
   fPendingSqlAllowedNames.Sorted := True;
   fPendingSqlAllowedNames.Duplicates := dupIgnore;
-  fConfig := TCoordinatorConfig.Create(ChangeFileExt(Application.ExeName, '.ini'));
+  fConfig := TCoordinatorConfig.Create(DefaultCoordinatorHostStoreFile);
   fConfig.Load;
   if not fConfig.ControlIdentityPersistent then
     AddLog('Не удалось сохранить идентификатор RCPanel в INI. ' +
@@ -398,10 +414,12 @@ begin
     fConfig.HostAgentToken);
   fServer.ConfigureControl(fConfig.CoordinatorId, fConfig.CoordinatorToken);
   CreateHostContextMenu;
+  { Assigning a spin-edit value can fire EditingDone on GTK. Initial form
+    population must not save a partially populated configuration. }
+  fLoading := True;
   edtEventWindow.Text := IntToStr(fConfig.EventWindowSec);
   seSqlRecordPeriod.Value := fConfig.SqlRecordPeriodSec;
   edtDatabaseHost.Text := DefaultFirebirdHost;
-  fLoading := True;
   cbCreateRecordingEvents.Checked := fConfig.CreateRecordingEvents;
   cbStartAllOnAnyRecording.Checked := fConfig.StartAllOnAnyRecording;
   fLoading := False;
@@ -429,12 +447,48 @@ end;
 
 procedure TCoordinatorMainForm.FormDestroy(Sender: TObject);
 begin
+  fDbStatus.Detach;
+  DetachHostAgentRequests(Self);
+  fSqlPathGroups.Free;
   fPendingSqlAllowedNames.Free;
   fServer.Free;
   fModel.OnRecordingLifecycle := nil;
   fSqlEventStore.Free;
   fConfig.Free;
   fModel.Free;
+end;
+
+procedure TCoordinatorMainForm.edtDatabaseHostChange(Sender: TObject);
+begin
+  if lblDatabaseStatus<>nil then lblDatabaseStatus.Caption:='База: ожидание';
+  fDbStatusNext:=0;
+end;
+
+procedure TCoordinatorMainForm.RefreshDbStatus;
+var C: TRecorderSqlDbConfig; Host: string;
+begin
+  if fDbStatusBusy or (fDbStatus=nil) or (fConfig=nil) then Exit;
+  Host:=Trim(edtDatabaseHost.Text);
+  if Host='' then begin lblDatabaseStatus.Caption:='База: адрес не задан'; Exit end;
+  C:=TRecorderSqlDbConfig.Create;
+  try
+    C.LoadFromFile(fConfig.SqlDbConfigFile);
+    fDbStatusBusy:=True; lblDatabaseStatus.Caption:='База: проверка...';
+    try fDbStatus.Start(Host,fConfig.HostAgentPort,C.Port,fConfig.HostAgentToken,C.UserName,C.Password)
+    except fDbStatusBusy:=False; raise end;
+  finally C.Free end;
+end;
+
+procedure TCoordinatorMainForm.DbStatusCompleted(const AHost, AError: string;
+  AChannels, ABytes: Int64);
+begin
+  fDbStatusBusy:=False;
+  if not SameText(Trim(edtDatabaseHost.Text),AHost) then begin fDbStatusNext:=0; Exit end;
+  if AError<>'' then lblDatabaseStatus.Caption:='База: недоступна'
+  else lblDatabaseStatus.Caption:=Format('Каналов: %d; база: %.1f МиБ',
+    [AChannels,ABytes/1048576.0]);
+  lblDatabaseStatus.Hint:=AError;
+  fDbStatusNext:=GetTickCount64+10000;
 end;
 
 function TCoordinatorMainForm.StoreRecordingLifecycle(
@@ -1125,6 +1179,7 @@ var
   lPayload: TJSONData;
   lId: TGuid;
   lCorrelation: string;
+  lCode, lMessage: string;
 begin
   Result := '';
   if AHostId = '' then Exit;
@@ -1147,9 +1202,23 @@ begin
     end;
     lResult := fModel.EnqueueCommand(lInput);
     try
+      lCode := lResult.Get('result_code', '');
+      lMessage := '';
+      if (lCode <> '') and not SameText(lCode, 'noError') then
+        lMessage := lResult.Get('result_text', lCode)
+      else if lResult.Get('queued_count', 1) = 0 then
+        lMessage := 'Нет захваченных Recorder для этой команды.' + LineEnding +
+          'Выберите КИП и нажмите «Захватить», затем повторите команду.';
+      if lMessage <> '' then
+      begin
+        AddLog('Команда не отправлена: ' + AName + '. ' + lMessage);
+        MessageDlg('Команда не отправлена', lMessage, mtWarning, [mbOK], 0);
+        Exit;
+      end;
       Result := lResult.Get('command_id', '');
       if Result = '' then Result := lResult.Get('correlation_id', '');
-      AddLog('Команда поставлена: ' + lResult.AsJSON);
+      AddLog(Format('Команда поставлена: %s; получателей: %d',
+        [AName, lResult.Get('queued_count', 1)]));
     finally
       lResult.Free;
     end;
@@ -1159,8 +1228,6 @@ end;
 procedure TCoordinatorMainForm.btnSetDatabaseForAllClick(Sender: TObject);
 var
   lHost: string;
-  lPayload, lServer: TJSONObject;
-  lSqlConfig: TRecorderSqlDbConfig;
 begin
   lHost := Trim(edtDatabaseHost.Text);
   if lHost = '' then
@@ -1170,26 +1237,85 @@ begin
       mtWarning, [mbOK], 0);
     Exit;
   end;
-  lServer := fModel.HostByAddressJson(lHost);
+  btnSetDatabaseForAll.Enabled := False;
+  AddLog('Получение актуального пути базы с сервера ' + lHost);
   try
-    if Trim(lServer.Get('sql_local_database', '')) = '' then
-      AddLog('Путь БД сервера пока неизвестен. Подключите его Recorder к панели ' +
-        'и повторите настройку.');
-  finally
-    lServer.Free;
+    StartHostAgentRequest(lHost, fConfig.HostAgentPort,
+      fConfig.HostAgentToken, haaStatus, @SqlServerPathCompleted);
+  except
+    btnSetDatabaseForAll.Enabled := True;
+    raise;
+  end;
+end;
+
+procedure TCoordinatorMainForm.SqlServerPathCompleted(Sender: TObject;
+  AAction: TCoordinatorHostAgentAction; const AHost, AResponse: string;
+  AHttpStatus: Integer; const AError: string);
+var
+  lData: TJSONData;
+  lSkipped: TJSONArray;
+  lIndex: Integer;
+  lPath, lError, lCode: string;
+  lInput, lPayload, lResult: TJSONObject;
+  lSqlConfig: TRecorderSqlDbConfig;
+begin
+  btnSetDatabaseForAll.Enabled := True;
+  if not SameText(Trim(edtDatabaseHost.Text), Trim(AHost)) then
+  begin
+    AddLog('Адрес сервера изменился: полученный путь не применён.');
+    Exit;
+  end;
+  lPath := '';
+  lError := AError;
+  if (lError = '') and (AHttpStatus <> 200) then
+    lError := 'HTTP ' + IntToStr(AHttpStatus);
+  if lError = '' then
+  try
+    lData := GetJSON(AResponse);
+    try
+      if lData is TJSONObject then
+        lPath := Trim(TJSONObject(lData).Get('sql_local_database', ''));
+    finally lData.Free end;
+  except on E: Exception do lError := E.Message end;
+  if (lError = '') and not ((lPath <> '') and ((lPath[1] = '/') or
+    (Copy(lPath, 1, 2) = '\\') or ((Length(lPath) > 2) and
+    (lPath[2] = ':') and (lPath[3] in ['\', '/'])))) then
+    lError := 'Сервер не сообщил абсолютный путь к базе.';
+  if lError <> '' then
+  begin
+    AddLog('SQL: путь не получен, команды не отправлены: ' + lError);
+    MessageDlg('Настройка Firebird', lError, mtWarning, [mbOK], 0);
+    Exit;
   end;
   lSqlConfig := TRecorderSqlDbConfig.Create;
   try
     lSqlConfig.LoadFromFile(fConfig.SqlDbConfigFile);
-    lPayload := TJSONObject.Create;
+    lInput := TJSONObject.Create;
     try
-      lPayload.Add('host', lHost);
+      lInput.Add('instance_id', '*');
+      lInput.Add('command', 'config.sql_database.set');
+      lPayload := TJSONObject.Create;
+      lInput.Add('payload', lPayload);
+      lPayload.Add('host', AHost);
       lPayload.Add('port', lSqlConfig.Port);
-      fConfig.FirebirdHost := lHost;
-      fConfig.Save;
-      SendCommandTo('*', 'config.sql_database.set', lPayload.AsJSON);
+      lResult := fModel.EnqueueCommand(lInput, lPath);
+      try
+        lCode := lResult.Get('result_code', '');
+        if (lCode <> 'noError') or (lResult.Get('queued_count', 0) = 0) then
+          raise Exception.Create(lResult.Get('result_text', 'Нет захваченных Recorder.'));
+        fConfig.FirebirdHost := AHost;
+        fConfig.Save;
+        AddLog(Format('SQL: %s:%d, путь %s; поставлено команд: %d. '+
+          'Ожидается подтверждение каждого узла; незахваченные узлы не включены.',
+          [AHost, lSqlConfig.Port, lPath, lResult.Get('queued_count', 0)]));
+        lSkipped := lResult.Arrays['skipped_hosts'];
+        if lSkipped <> nil then
+          for lIndex := 0 to lSkipped.Count - 1 do
+            AddLog('SQL: не захвачен, команда не отправлена: ' + lSkipped.Strings[lIndex]);
+        fSqlPathGroups.Add(lResult.Get('correlation_id', '') + '=');
+      finally lResult.Free end;
     finally
-      lPayload.Free;
+      lInput.Free;
     end;
   finally
     lSqlConfig.Free;
@@ -1216,11 +1342,9 @@ end;
 procedure TCoordinatorMainForm.btnSyncSdbClick(Sender: TObject);
 var
   lHosts: TJSONArray;
-  lHost: TJSONObject;
   lRequest, lRequestResult, lRequestPayload: TJSONObject;
   lTargets, lMissingPaths: TStringList;
-  lIndex: Integer;
-  lPrimaryAddress, lPrimaryMeraFilesPath, lAddress, lMeraFilesPath: string;
+  lPrimaryAddress, lPrimaryMeraFilesPath, lConfirmation: string;
 begin
   if fSdbSyncRunning then Exit;
   if not fSdbConfigResponsesReady then
@@ -1263,28 +1387,11 @@ begin
     lTargets.CaseSensitive := False;
     lTargets.Sorted := True;
     lTargets.Duplicates := dupIgnore;
-    for lIndex := 0 to lHosts.Count - 1 do
-    begin
-      lHost := lHosts.Objects[lIndex];
-      if SameText(lHost.Get('instance_id', ''), fConfig.SdbPrimaryHostId) then
-      begin
-        lPrimaryAddress := Trim(lHost.Get('address', ''));
-        lPrimaryMeraFilesPath := Trim(lHost.Get('mera_files_path', ''));
-      end;
-    end;
-    for lIndex := 0 to lHosts.Count - 1 do
-    begin
-      lHost := lHosts.Objects[lIndex];
-      lAddress := Trim(lHost.Get('address', ''));
-      if (lAddress <> '') and (not SameText(lAddress, lPrimaryAddress)) then
-      begin
-        lMeraFilesPath := Trim(lHost.Get('mera_files_path', ''));
-        if lMeraFilesPath = '' then
-          lMissingPaths.Add(lAddress)
-        else
-          lTargets.Add(lAddress);
-      end;
-    end;
+    lMissingPaths.CaseSensitive := False;
+    lMissingPaths.Sorted := True;
+    lMissingPaths.Duplicates := dupIgnore;
+    BuildCoordinatorSdbTargets(lHosts, fConfig.SdbPrimaryHostId,
+      lPrimaryAddress, lPrimaryMeraFilesPath, lTargets, lMissingPaths);
     if lPrimaryAddress = '' then
     begin
       MessageDlg('Синхронизация SDB',
@@ -1299,25 +1406,27 @@ begin
         mtWarning, [mbOK], 0);
       Exit;
     end;
-    if lMissingPaths.Count > 0 then
-    begin
-      MessageDlg('Синхронизация SDB',
-        'Каталог Mera Files не получен от хостов: ' +
-        StringReplace(Trim(lMissingPaths.CommaText), ',', ', ', [rfReplaceAll]) +
-        '. Обновите и запустите RecorderLnx на этих ПК.', mtWarning,
-        [mbOK], 0);
-      Exit;
-    end;
     if lTargets.Count = 0 then
     begin
-      MessageDlg('Синхронизация SDB', 'Нет соседних хостов для копирования.',
+      lConfirmation := 'Нет доступных хостов для копирования.';
+      if lMissingPaths.Count > 0 then
+        lConfirmation := lConfirmation + LineEnding +
+          'Пропущены: ' + lMissingPaths.DelimitedText;
+      MessageDlg('Синхронизация SDB', lConfirmation,
         mtInformation, [mbOK], 0);
       Exit;
     end;
-    if MessageDlg('Синхронизация SDB',
-      Format('Скопировать SDB из каталога "%s" хоста %s на %d соседних ПК?',
-        [lPrimaryMeraFilesPath, lPrimaryAddress, lTargets.Count]), mtConfirmation,
+    lConfirmation := Format(
+      'Скопировать SDB из каталога "%s" хоста %s на %d соседних ПК?',
+      [lPrimaryMeraFilesPath, lPrimaryAddress, lTargets.Count]);
+    if lMissingPaths.Count > 0 then
+      lConfirmation := lConfirmation + LineEnding + LineEnding +
+        'Не получен каталог Mera Files; будут пропущены: ' +
+        StringReplace(Trim(lMissingPaths.CommaText), ',', ', ', [rfReplaceAll]);
+    if MessageDlg('Синхронизация SDB', lConfirmation, mtConfirmation,
         [mbYes, mbNo], 0) <> mrYes then Exit;
+    fSdbSkippedHosts := StringReplace(Trim(lMissingPaths.CommaText), ',', ', ',
+      [rfReplaceAll]);
     fSdbSyncRunning := True;
     btnSyncSdb.Enabled := False;
     AddLog('Запущена синхронизация SDB с ' + lPrimaryAddress);
@@ -1562,18 +1671,28 @@ end;
 
 procedure TCoordinatorMainForm.SdbSyncCompleted(Sender: TObject;
   const AReport, AError: string);
+var
+  lSkipped, lResult: string;
 begin
   fSdbSyncRunning := False;
   btnSyncSdb.Enabled := True;
+  lSkipped := fSdbSkippedHosts;
+  fSdbSkippedHosts := '';
   if AError <> '' then
   begin
-    AddLog('Ошибка синхронизации SDB: ' + AError);
-    MessageDlg('Синхронизация SDB', AError, mtError, [mbOK], 0);
+    lResult := AError;
+    if lSkipped <> '' then lResult := lResult + LineEnding +
+      'Не синхронизированы (нет ответа): ' + lSkipped;
+    AddLog('Ошибка синхронизации SDB: ' + lResult);
+    MessageDlg('Синхронизация SDB', lResult, mtError, [mbOK], 0);
   end
   else
   begin
-    AddLog(AReport);
-    ShowMessage(AReport);
+    lResult := AReport;
+    if lSkipped <> '' then lResult := lResult + LineEnding +
+      'Не синхронизированы (нет ответа): ' + lSkipped;
+    AddLog(lResult);
+    ShowMessage(lResult);
   end;
 end;
 
@@ -2082,7 +2201,36 @@ begin
 end;
 
 procedure TCoordinatorMainForm.timerRefreshTimer(Sender: TObject);
+var I, J: Integer; lStatus, lDetail: TJSONObject; lDetails: TJSONArray;
+    lSummary, lCorrelation: string;
 begin
+  if (not fDbStatusBusy) and (GetTickCount64>=fDbStatusNext) then
+  try RefreshDbStatus except on E:Exception do begin
+    lblDatabaseStatus.Caption:='База: недоступна'; fDbStatusNext:=GetTickCount64+10000
+  end end;
+  for I := fSqlPathGroups.Count - 1 downto 0 do
+  begin
+    lCorrelation := fSqlPathGroups.Names[I];
+    lStatus := fModel.CommandGroupStatus(lCorrelation);
+    try
+      lSummary := lStatus.AsJSON;
+      if lSummary <> fSqlPathGroups.ValueFromIndex[I] then
+      begin
+        fSqlPathGroups.ValueFromIndex[I] := lSummary;
+        lDetails := lStatus.Arrays['details'];
+        if lDetails <> nil then for J := 0 to lDetails.Count - 1 do
+        begin
+          lDetail := lDetails.Objects[J];
+          AddLog('SQL ' + lDetail.Get('instance_id', '') + ': ' +
+            lDetail.Get('state', '') + ' ' + lDetail.Get('result_code', '') +
+            ' ' + lDetail.Get('result_text', ''));
+        end;
+      end;
+      if (lStatus.Get('total', 0) > 0) and
+         (lStatus.Get('completed', 0) = lStatus.Get('total', 0)) then
+        fSqlPathGroups.Delete(I);
+    finally lStatus.Free end;
+  end;
   try
     AdvanceSqlAllowedSync;
   except

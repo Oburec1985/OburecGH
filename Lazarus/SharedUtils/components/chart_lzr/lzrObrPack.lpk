@@ -44,6 +44,10 @@
         <UnitName Value="uOglChartTrend"/>
       </Item>
       <Item>
+        <Filename Value="uOglChartMappedTrend.pas"/>
+        <UnitName Value="uOglChartMappedTrend"/>
+      </Item>
+      <Item>
         <Filename Value="uOglChartTextLabel.pas"/>
         <UnitName Value="uOglChartTextLabel"/>
       </Item>

@@ -21,16 +21,97 @@ type
     fEditor: TRecorderStrainCalibrationFrame;
   public
     procedure EditCalibration(ACalibration: TRecorderCalibration;
-      const ADeviceExcitation: string = ''; const AInputUnit: string = '');
+      const ADeviceExcitation: string = ''; const AInputUnit: string = '';
+      ASourceExcitation: Boolean = False; ASourceInput: Boolean = False);
   end;
 
 function ShowRecorderStrainCalibrationDialog(AOwner: TComponent;
   ACalibration: TRecorderCalibration; const ADeviceExcitation: string = '';
-  const AInputUnit: string = ''): Boolean;
+  const AInputUnit: string = ''; ASourceExcitation: Boolean = False;
+  ASourceInput: Boolean = False): Boolean;
+
+{ All channel-editor entry points share source preparation and restoration
+  of template-owned fallback context. The caller owns ADraft on success. }
+function ShowRecorderTagStrainCalibrationDialog(AOwner: TComponent;
+  ATag: TRecorderTag; ATemplate: TRecorderCalibration;
+  const AInputUnit: string; out ADraft: TRecorderCalibration): Boolean;
 
 implementation
 
+uses uRecorderDataSources, uRecorderUnitManager;
+
 {$R *.lfm}
+
+function ShowRecorderTagStrainCalibrationDialog(AOwner: TComponent;
+  ATag: TRecorderTag; ATemplate: TRecorderCalibration;
+  const AInputUnit: string; out ADraft: TRecorderCalibration): Boolean;
+var
+  lSource: IRecorderDataSource;
+  lSourceContext, lSourceInputChanged: Boolean;
+  lTemplateConfig, lEditedConfig: TRecorderStrainConfig;
+  lApproximationError: Double;
+  lError: string;
+  lBaselineModuleData: string;
+  lInputInfo: TRecorderUnitInfo;
+begin
+  Result := False;
+  ADraft := nil;
+  if ATemplate = nil then Exit;
+  ADraft := ATemplate.Clone;
+  lTemplateConfig := nil;
+  lEditedConfig := nil;
+  try
+    lBaselineModuleData := ATemplate.ModuleData;
+    if (ATag <> nil) and (Trim(lBaselineModuleData) = '') then
+    begin
+      { New channel calibrations need a real private model before a source
+        can prepare it. A voltage-input template can also serve a source
+        already producing Ohm; the source then supplies that derived view. }
+      lTemplateConfig := TRecorderStrainConfig.Create;
+      if RecorderUnitManager.TryGetUnitInfo(AInputUnit, lInputInfo) and
+        (SameText(lInputInfo.QuantityId, 'voltage') or
+         SameText(lInputInfo.QuantityId, 'resistance')) then
+        lTemplateConfig.InputUnit := rsiMilliVolt;
+      ADraft.ModuleData := lTemplateConfig.Save;
+      lBaselineModuleData := ADraft.ModuleData;
+      FreeAndNil(lTemplateConfig);
+    end;
+    lSourceContext := (ATag <> nil) and
+      Supports(ATag.GetSource, IRecorderDataSource, lSource) and
+      lSource.PrepareCalibration(ATag, ADraft, AInputUnit);
+    lSourceInputChanged := False;
+    if lSourceContext then
+    begin
+      lTemplateConfig := TRecorderStrainConfig.Create;
+      lEditedConfig := TRecorderStrainConfig.Create;
+      lTemplateConfig.Load(lBaselineModuleData);
+      lEditedConfig.Load(ADraft.ModuleData);
+      lSourceInputChanged := lTemplateConfig.InputUnit <> lEditedConfig.InputUnit;
+    end;
+    { Source preparation has already selected physical input and excitation.
+      Do not run the legacy text-based input/excitation overrides again. }
+    if not ShowRecorderStrainCalibrationDialog(AOwner, ADraft, '', '',
+      lSourceContext, lSourceInputChanged) then Exit;
+    if lSourceContext then
+    begin
+      lEditedConfig.Load(ADraft.ModuleData);
+      lEditedConfig.ExcitationKind := lTemplateConfig.ExcitationKind;
+      lEditedConfig.ExcitationValue := lTemplateConfig.ExcitationValue;
+      if lSourceInputChanged then lEditedConfig.InputUnit := lTemplateConfig.InputUnit;
+      if not RecorderStrainBuildCalibration(lEditedConfig, ADraft,
+        lApproximationError, lError) then
+      begin
+        MessageDlg('Канальная ГХ', lError, mtError, [mbOK], 0);
+        Exit;
+      end;
+    end;
+    Result := True;
+  finally
+    lEditedConfig.Free;
+    lTemplateConfig.Free;
+    if not Result then FreeAndNil(ADraft);
+  end;
+end;
 
 function OverrideInputUnit(const AText: string;
   out AUnit: TRecorderStrainInputUnit): Boolean;
@@ -88,7 +169,7 @@ end;
 
 procedure TRecorderStrainCalibrationDialog.EditCalibration(
   ACalibration: TRecorderCalibration; const ADeviceExcitation: string;
-  const AInputUnit: string);
+  const AInputUnit: string; ASourceExcitation: Boolean; ASourceInput: Boolean);
 var
   lCfg: TRecorderStrainConfig;
   lKind: TRecorderStrainExcitationKind;
@@ -124,6 +205,9 @@ begin
         не меняя оригинал до нажатия OK. }
       RecorderStrainBuildCalibration(lCfg, lView, lEstimate, lError);
       fEditor.LoadCalibration(lView);
+      fEditor.cbExcitationKind.Enabled := not ASourceExcitation;
+      fEditor.edExcitation.Enabled := not ASourceExcitation;
+      fEditor.cbInputUnit.Enabled := not ASourceInput;
     finally
       lView.Free;
       lCfg.Free;
@@ -143,13 +227,14 @@ end;
 
 function ShowRecorderStrainCalibrationDialog(AOwner: TComponent;
   ACalibration: TRecorderCalibration; const ADeviceExcitation: string;
-  const AInputUnit: string): Boolean;
+  const AInputUnit: string; ASourceExcitation: Boolean; ASourceInput: Boolean): Boolean;
 var
   D: TRecorderStrainCalibrationDialog;
 begin
   D := TRecorderStrainCalibrationDialog.Create(AOwner);
   try
-    D.EditCalibration(ACalibration, ADeviceExcitation, AInputUnit);
+    D.EditCalibration(ACalibration, ADeviceExcitation, AInputUnit,
+      ASourceExcitation, ASourceInput);
     Result := D.ShowModal = mrOk;
   finally
     D.Free;

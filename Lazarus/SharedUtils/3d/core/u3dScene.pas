@@ -40,6 +40,9 @@ type
   T3dShapeLine = record
     Closed: Boolean;
     Points: array of T3dVector;
+    Colors: array of T3dColor;
+    RenderPoints: array of T3dVector;
+    RenderColors: array of T3dColor;
   end;
 
   T3dMeshData = class
@@ -67,6 +70,7 @@ type
   public
       Id: QWord;
       Name: string;
+      Hidden: Boolean;
       ParentName: string;
       ParentId: QWord;
       Kind: T3dNodeKind;

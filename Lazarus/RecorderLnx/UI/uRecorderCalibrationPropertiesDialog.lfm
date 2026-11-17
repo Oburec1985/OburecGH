@@ -319,6 +319,19 @@ object RecorderCalibrationPropertiesDialog: TRecorderCalibrationPropertiesDialog
     object tsData: TTabSheet
       Caption = 'Данные'
     end
+    object tsStrain: TTabSheet
+      Caption = 'Тензометрия'
+      ClientHeight = 594
+      ClientWidth = 694
+      object sbStrain: TScrollBox
+        Left = 0
+        Height = 594
+        Top = 0
+        Width = 694
+        Align = alClient
+        TabOrder = 0
+      end
+    end
   end
   object pnButtons: TPanel
     Left = 0

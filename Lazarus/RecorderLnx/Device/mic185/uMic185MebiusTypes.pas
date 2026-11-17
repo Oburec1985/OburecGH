@@ -335,6 +335,9 @@ begin
   lSettings.ChannelCommutationUs := AModuleSettings.ChannelCommutationUs;
   lSettings.BalancePortionLength := AModuleSettings.BalancePortionLength;
   lSettings.HardBalance := AModuleSettings.HardBalance;
+  { Disabled balance has a neutral wire value. Keep the saved setting intact. }
+  if not AModuleSettings.HardwareBalanceOn then
+    lSettings.HardBalance := CMic185DefaultHardBalance;
   lSettings.AveragePointCount := AModuleSettings.AveragePointCount;
   if APowerMaCode = 0 then
     lSettings.PowerMaCode := CMic185DefaultPowerMaCode

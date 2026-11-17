@@ -50,8 +50,10 @@ type
     lblEventTime: TLabel;
     lblEventTimeTitle: TLabel;
     lblStatus: TLabel;
+    rbWinPos, rbSignalStudio: TRadioButton;
     memDescription: TMemo;
     pnlEvent: TPanel;
+    procedure ViewerChanged(Sender: TObject);
     procedure btnDeleteEventClick({%H-}Sender: TObject);
     procedure btnOpenAllClick({%H-}Sender: TObject);
     procedure btnOpenSelectedClick({%H-}Sender: TObject);
@@ -75,8 +77,11 @@ type
     fSourceHosts: array of string;
     fLoadError: string;
     fOpenAllWhenLoaded: Boolean;
+    fRestoringViewer: Boolean;
+    procedure LoadViewerPreference;
     procedure AcceptPackages(AWorker: TRecorderMeraPackageLoadThread);
     procedure FillPackages;
+    function LaunchMeraFiles(AFiles: TStrings): Boolean;
     procedure OpenPackages(ASelectedOnly: Boolean);
     procedure OpenPackage(AIndex: Integer);
     function RepairMissingPaths(const ARootDirectory,
@@ -108,7 +113,7 @@ implementation
 {$R *.lfm}
 
 uses
-  DateUtils, LCLIntf, Dialogs, uRecorderSqlDbRepository,
+  DateUtils, LCLIntf, Dialogs, Process, IniFiles, uRecorderSqlDbRepository,
   uRecorderNetworkPathResolver;
 
 function ShowRecorderMeraEventDialog(AOwner: TComponent;
@@ -180,8 +185,11 @@ begin
                   lLocations[K].PathKey, lSourceHost);
                 if fEntryPaths[I] = '' then
                 begin
-                  fEntryPaths[I] := lEntryPath;
-                  if fEntryPaths[I] = '' then fEntryPaths[I] := lLocations[K].PathKey;
+                  { The SQL value is the portable source address (normally an
+                    smb:// URI).  Keep it in the editable column.  A mount
+                    point is only a local implementation detail of this PC
+                    and must never replace the address stored in SQL. }
+                  fEntryPaths[I] := lLocations[K].PathKey;
                   fLocationIds[I] := lLocations[K].Id;
                   fSourceHosts[I] := lSourceHost;
                 end;
@@ -199,7 +207,7 @@ begin
                 end;
                 if FileExists(lEntryPath) then
                 begin
-                  fEntryPaths[I] := lEntryPath;
+                  fEntryPaths[I] := lLocations[K].PathKey;
                   fLocationIds[I] := lLocations[K].Id;
                   fSourceHosts[I] := lSourceHost;
                   Break;
@@ -238,6 +246,7 @@ begin
   fDialogResult := medrUnchanged;
   fOnTransferRequest := AOnTransferRequest;
   fOpenAllWhenLoaded := AOpenAllWhenLoaded;
+  LoadViewerPreference;
   lblEventTime.Caption := FormatDateTime('dd.mm.yyyy hh:nn:ss',
     UniversalTimeToLocal(AEvent.StartedAtUtc));
   edDisplayName.Text := AEvent.DisplayName;
@@ -247,6 +256,42 @@ begin
   fLoader := TRecorderMeraPackageLoadThread.Create(Self, AConfigFileName,
     AEvent.EventId);
   fLoader.Start;
+end;
+
+function MeraViewerPreferenceFile: string;
+begin
+  Result := IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + 'mera-viewer.ini';
+end;
+
+procedure TRecorderMeraEventDialog.LoadViewerPreference;
+var lIni: TIniFile; lViewer: string;
+begin
+  fRestoringViewer := True;
+  try
+    lViewer := 'winpos';
+    if FileExists(MeraViewerPreferenceFile) then begin
+      lIni := TIniFile.Create(MeraViewerPreferenceFile);
+      try lViewer := lIni.ReadString('MERA', 'Viewer', 'winpos'); finally lIni.Free end;
+    end;
+    rbSignalStudio.Checked := SameText(lViewer, 'signalstudio');
+    rbWinPos.Checked := not rbSignalStudio.Checked;
+  finally fRestoringViewer := False end;
+end;
+
+procedure TRecorderMeraEventDialog.ViewerChanged(Sender: TObject);
+var lIni: TIniFile; lDir, lViewer: string;
+begin
+  if fRestoringViewer or not (Sender is TRadioButton) or
+     not TRadioButton(Sender).Checked then Exit;
+  if rbSignalStudio.Checked then lViewer := 'signalstudio' else lViewer := 'winpos';
+  try
+    lDir := ExtractFileDir(MeraViewerPreferenceFile);
+    if not ForceDirectories(lDir) then raise Exception.Create('Не удалось создать каталог настроек: ' + lDir);
+    lIni := TIniFile.Create(MeraViewerPreferenceFile);
+    try lIni.WriteString('MERA', 'Viewer', lViewer); finally lIni.Free end;
+  except on E: Exception do
+    MessageDlg('Не удалось сохранить выбор программы', E.Message, mtWarning, [mbOK], 0);
+  end;
 end;
 
 destructor TRecorderMeraEventDialog.Destroy;
@@ -366,13 +411,24 @@ end;
 function TRecorderMeraEventDialog.ResolvePackagePath(AIndex: Integer;
   const APath: string): string;
 var
-  lSourceHost: string;
+  lFrameDir, lFrameName, lSourceHost: string;
 begin
   lSourceHost := '';
   if (AIndex >= 0) and (AIndex <= High(fSourceHosts)) and
     (AIndex <= High(fEntryPaths)) and (Trim(APath) = fEntryPaths[AIndex]) then
     lSourceHost := fSourceHosts[AIndex];
   Result := ResolveRecorderNetworkPath(Trim(APath), lSourceHost);
+  { Compatibility with old lifecycle rows which advertised record.mera while
+    the writer actually created <frame-name>.mera.  Resolve this only for
+    opening/checking; the portable URI shown to the operator remains intact. }
+  if (Result <> '') and not FileExists(Result) then
+  begin
+    lFrameDir := ExtractFileDir(Result);
+    lFrameName := ExtractFileName(ExcludeTrailingPathDelimiter(lFrameDir));
+    if lFrameName <> '' then
+      Result := IncludeTrailingPathDelimiter(lFrameDir) +
+        lFrameName + '.mera';
+  end;
 end;
 
 function TRecorderMeraEventDialog.RowResolves(AIndex: Integer): Boolean;
@@ -628,6 +684,12 @@ procedure TRecorderMeraEventDialog.OpenPackage(AIndex: Integer);
 var
   lDirectory, lExpectedName, lFound, lOpenPath, lRawPath: string;
   lRepaired: Integer;
+  lFiles: TStringList;
+  function LaunchOne(const APath: string): Boolean;
+  begin
+    lFiles := TStringList.Create;
+    try lFiles.Add(APath); Result := LaunchMeraFiles(lFiles); finally lFiles.Free end;
+  end;
 begin
   if (AIndex < 0) or (AIndex > High(fPackages)) then Exit;
   if RowPending(AIndex) then
@@ -636,7 +698,7 @@ begin
     Exit;
   end;
   lOpenPath := ResolvePackagePath(AIndex, grdPackages.Cells[6, AIndex + 1]);
-  if (lOpenPath <> '') and FileExists(lOpenPath) and OpenDocument(lOpenPath) then
+  if (lOpenPath <> '') and FileExists(lOpenPath) and LaunchOne(lOpenPath) then
   begin
     lblStatus.Caption := 'Открыт выбранный замер.';
     Exit;
@@ -663,7 +725,7 @@ begin
   end;
   lRepaired := RepairMissingPaths(lDirectory, fPackages[AIndex].HostName);
   lOpenPath := ResolvePackagePath(AIndex, grdPackages.Cells[6, AIndex + 1]);
-  if (lOpenPath <> '') and FileExists(lOpenPath) and OpenDocument(lOpenPath) then
+  if (lOpenPath <> '') and FileExists(lOpenPath) and LaunchOne(lOpenPath) then
     lblStatus.Caption := Format('Открыт выбранный замер; исправлено путей: %d',
       [lRepaired])
   else
@@ -672,26 +734,80 @@ begin
       IntToStr(lRepaired), mtWarning, [mbOK], 0);
 end;
 
+function TRecorderMeraEventDialog.LaunchMeraFiles(AFiles: TStrings): Boolean;
+var
+  lProcess: TProcess;
+  lProgram: string;
+  I: Integer;
+  {$IFDEF MSWINDOWS} lDialog: TOpenDialog; {$ENDIF}
+begin
+  Result := False;
+  if (AFiles = nil) or (AFiles.Count = 0) then Exit;
+  {$IFDEF MSWINDOWS}
+  if rbSignalStudio.Checked then
+    lProgram := IncludeTrailingPathDelimiter(GetEnvironmentVariable('ProgramFiles')) + 'Mera\SignalStudio\SignalStudio.exe'
+  else lProgram := '';
+  if not FileExists(lProgram) then begin
+    lDialog := TOpenDialog.Create(nil);
+    try
+      lDialog.Title := 'Выберите программу для открытия MERA';
+      lDialog.Filter := 'Программы (*.exe)|*.exe';
+      if not lDialog.Execute then Exit;
+      lProgram := lDialog.FileName;
+    finally lDialog.Free end;
+  end;
+  {$ELSE}
+  if rbSignalStudio.Checked then lProgram := '/opt/mera/SignalStudio/SignalStudio'
+  else lProgram := '/opt/mera/RecorderLnx/LinuxSetupManager';
+  if not FileExists(lProgram) then begin
+    MessageDlg('Программа не найдена', lProgram, mtError, [mbOK], 0); Exit;
+  end;
+  {$ENDIF}
+  try
+    if rbSignalStudio.Checked then begin
+      lProcess := TProcess.Create(nil);
+      try
+        lProcess.Executable := lProgram;
+        for I := 0 to AFiles.Count-1 do lProcess.Parameters.Add(AFiles[I]);
+        lProcess.Execute;
+      finally lProcess.Free end;
+    end else for I := 0 to AFiles.Count-1 do begin
+      lProcess := TProcess.Create(nil);
+      try
+        lProcess.Executable := lProgram;
+        {$IFNDEF MSWINDOWS}
+        lProcess.Parameters.Add('--internal'); lProcess.Parameters.Add('open-mera');
+        {$ENDIF}
+        lProcess.Parameters.Add(AFiles[I]); lProcess.Execute;
+      finally lProcess.Free end;
+    end;
+    Result := True;
+  except on E: Exception do MessageDlg('Не удалось запустить программу', E.Message, mtError, [mbOK], 0) end;
+end;
+
 procedure TRecorderMeraEventDialog.OpenPackages(ASelectedOnly: Boolean);
 var
-  I, lOpened, lRequested: Integer;
-  lOpenPath: string;
+  I, lRequested: Integer;
+  lOpenPath, lViewer: string;
+  lFiles: TStringList;
 begin
-  lOpened := 0;
-  lRequested := 0;
-  for I := 0 to High(fPackages) do
-  begin
-    if RowPending(I) then Continue;
-    if ASelectedOnly and
-      (grdPackages.Cells[0, I + 1] <> UTF8Encode('Да')) then Continue;
-    Inc(lRequested);
-    lOpenPath := ResolvePackagePath(I, grdPackages.Cells[6, I + 1]);
-    if (lOpenPath <> '') and FileExists(lOpenPath) and
-      OpenDocument(lOpenPath) then
-      Inc(lOpened);
-  end;
-  lblStatus.Caption := Format('Открыто в WinПОС: %d; недоступно: %d',
-    [lOpened, lRequested - lOpened]);
+  lFiles := TStringList.Create;
+  try
+    lRequested := 0;
+    for I := 0 to High(fPackages) do begin
+      if RowPending(I) then Continue;
+      if ASelectedOnly and (grdPackages.Cells[0, I + 1] <> UTF8Encode('Да')) then Continue;
+      Inc(lRequested);
+      lOpenPath := ResolvePackagePath(I, grdPackages.Cells[6, I + 1]);
+      if (lOpenPath <> '') and FileExists(lOpenPath) then lFiles.Add(lOpenPath);
+    end;
+    if rbSignalStudio.Checked then lViewer := 'SignalStudio' else lViewer := 'WinПОС';
+    if (lFiles.Count > 0) and LaunchMeraFiles(lFiles) then
+      lblStatus.Caption := Format('Передано в %s: %d; недоступно: %d',
+        [lViewer, lFiles.Count, lRequested - lFiles.Count])
+    else if lFiles.Count=0 then lblStatus.Caption := Format('Нет доступных файлов; недоступно: %d', [lRequested])
+    else lblStatus.Caption := 'Не удалось запустить ' + lViewer;
+  finally lFiles.Free end;
 end;
 
 procedure TRecorderMeraEventDialog.RequestTransfer(ASelectedOnly: Boolean);

@@ -44,6 +44,8 @@ procedure KeyDown(ASender: TObject; var Key: Word; Shift: TShiftState; var Handl
 function ChartSnapXToExtremum(ATrend: cBaseTrend; AX, ALeftX,
   ARightX: Double; AMinimum: Boolean): Double;
 implementation
+
+uses uOglChartMappedTrend;
 constructor TChartCursorListener.Create;
 begin
   inherited Create;
@@ -102,6 +104,7 @@ var
   lLine: cLineSeries;
   lBuff: cBuffTrend1d;
   I: Integer;
+  lMapped: cMappedTrend; lFirst, lLast, lMappedI:Int64; lMappedPoint:TChartPoint;
   lValX, lValY: Double;
   lMinY, lMaxY: Double;
   lMinX, lMaxX: Double;
@@ -120,7 +123,29 @@ begin
   lMaxX := AMouseWorldX;
   lFound := False;
 
-  if ATrend is cLineSeries then
+  if ATrend is cMappedTrend then
+  begin
+    lMapped:=cMappedTrend(ATrend);
+    if lMapped.VisibleIndices(ALeftX,ARightX,lFirst,lLast) then
+      for lMappedI:=lFirst to lLast do begin
+        lMappedPoint:=lMapped.PointAt(lMappedI);
+        lValX:=lMappedPoint.X; lValY:=lMappedPoint.Y;
+        if not IsNan(lValX) and not IsInfinite(lValX) and
+          not IsNan(lValY) and not IsInfinite(lValY) and
+          (lValX>=ALeftX) and (lValX<=ARightX) then begin
+          lFound:=True;
+          if (lValY<lMinY) or ((lValY=lMinY) and
+            (Abs(lValX-AMouseWorldX)<Abs(lMinX-AMouseWorldX))) then begin
+            lMinY:=lValY; lMinX:=lValX;
+          end;
+          if (lValY>lMaxY) or ((lValY=lMaxY) and
+            (Abs(lValX-AMouseWorldX)<Abs(lMaxX-AMouseWorldX))) then begin
+            lMaxY:=lValY; lMaxX:=lValX;
+          end;
+        end;
+      end;
+  end
+  else if ATrend is cLineSeries then
   begin
     lLine := cLineSeries(ATrend);
     for I := 0 to lLine.PointCount - 1 do

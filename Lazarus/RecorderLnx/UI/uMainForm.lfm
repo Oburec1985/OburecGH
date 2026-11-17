@@ -46,6 +46,7 @@ object MainForm: TMainForm
       Width = 188
       Align = alTop
       BevelOuter = bvNone
+      BorderWidth = 3
       ClientHeight = 72
       ClientWidth = 188
       Color = clSilver

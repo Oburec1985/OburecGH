@@ -6,7 +6,7 @@ unit uRecorderMic185ChannelDialog;
 interface
 
 uses
-  Classes, SysUtils, Math, Forms, Controls, StdCtrls, ExtCtrls,
+  Classes, SysUtils, Math, Forms, Controls, StdCtrls, ExtCtrls, Dialogs,
   uRecorderTags, uMic185MebiusTypes;
 
 type
@@ -26,10 +26,12 @@ type
     chkChannelShunt: TCheckBox;
     edActualRange: TEdit;
     edHardBalance: TEdit;
+    edHardBalanceCode: TEdit;
     edInnerResistance: TEdit;
     edNominalRangeUnit: TEdit;
     edOuterResistance: TEdit;
     edSoftBalance: TEdit;
+    edSoftBalanceCode: TEdit;
     edSoftBalanceUnit: TEdit;
     edStrainSensitivity: TEdit;
     gbChannel: TGroupBox;
@@ -41,6 +43,7 @@ type
     Label12: TLabel;
     Label13: TLabel;
     lblActualRangeUnit: TLabel;
+    lblModuleCurrent: TLabel;
     Label2: TLabel;
     Label3: TLabel;
     Label4: TLabel;
@@ -51,14 +54,21 @@ type
     Label9: TLabel;
     procedure btnApplyClick(Sender: TObject);
     procedure SettingsChanged(Sender: TObject);
+    procedure HardBalanceChanged(Sender: TObject);
+    procedure SoftBalanceChanged(Sender: TObject);
   private
     fGuideTag: TRecorderTag;
     fRegistry: TRecorderTagRegistry;
     fTag: TRecorderTag;
     fModuleSettings: TMic185ModuleProgramSettings;
+    fUpdatingBalance: Boolean;
+    fSoftBalance: LongInt;
+    fSoftBalanceFine: Double;
+    procedure UpdateHardwareBalance;
     procedure ReadSettingsFromUi(var ASettings: TMic185ChannelProgramSettings);
     procedure ReadModuleSettingsFromUi(var ASettings: TMic185ModuleProgramSettings);
     procedure UpdateActualRange;
+    procedure UpdateModuleCurrent(ACachedOnly: Boolean = True);
   public
     destructor Destroy; override;
     procedure LoadTag(ARegistry: TRecorderTagRegistry; ATag: TRecorderTag;
@@ -154,13 +164,153 @@ begin
 end;
 
 procedure TRecorderMic185ChannelForm.btnApplyClick(Sender: TObject);
+var
+  lSettings: TMic185ChannelProgramSettings;
+  lHardCode: LongWord;
+  lSoftCode: Double;
 begin
-
+  RecorderMic185ReadChannelMode('', MIC185DefaultPollFrequencyHz, lSettings);
+  ReadSettingsFromUi(lSettings);
+  if edHardBalance.Enabled and not RecorderMic185TryHardwareBalanceCodeForTag(
+    fRegistry, fTag, TextToFloatDef(edHardBalance.Text, NaN), lSettings,
+    cbActualRangeUnit.Text, lHardCode) then
+  begin
+    ModalResult := mrNone;
+    ShowMessage('Аппаратный баланс: введите число в пределах диапазона ЦАП.');
+    edHardBalance.SetFocus;
+    Exit;
+  end;
+  if edSoftBalance.Enabled and not RecorderMic185TrySoftwareBalanceCodeForTag(
+    fRegistry, fTag, TextToFloatDef(edSoftBalance.Text, NaN), lSettings,
+    cbActualRangeUnit.Text, lSoftCode) then
+  begin
+    ModalResult := mrNone;
+    ShowMessage('Программный баланс: введите число в пределах диапазона АЦП.');
+    edSoftBalance.SetFocus;
+    Exit;
+  end;
+  HardBalanceChanged(nil);
+  SoftBalanceChanged(nil);
 end;
 
 procedure TRecorderMic185ChannelForm.SettingsChanged(Sender: TObject);
 begin
   UpdateActualRange;
+  UpdateHardwareBalance;
+  UpdateModuleCurrent;
+end;
+
+procedure TRecorderMic185ChannelForm.UpdateModuleCurrent(ACachedOnly: Boolean);
+var
+  lSettings: TMic185ChannelProgramSettings;
+  lCurrent: Double;
+  lHasCalibration: Boolean;
+begin
+  RecorderMic185ReadChannelMode('', MIC185DefaultPollFrequencyHz, lSettings);
+  ReadSettingsFromUi(lSettings);
+  lCurrent := RecorderMic185EffectiveCalibratedCurrent(fRegistry, fTag,
+    Abs(Mic185PowerCodeToMa(lSettings.PowerMaCode)), ACachedOnly, lHasCalibration);
+  if lHasCalibration then
+    lblModuleCurrent.Caption := 'ГХ: ' + FormatFloat('0.0000', lCurrent) + ' мА'
+  else
+    lblModuleCurrent.Caption := 'ГХ не найдена';
+  lblModuleCurrent.Hint := lblModuleCurrent.Caption;
+end;
+
+procedure TRecorderMic185ChannelForm.UpdateHardwareBalance;
+var
+  lSettings: TMic185ChannelProgramSettings;
+  lCode: LongWord;
+  lSoftCode: Double;
+  lConversionHint: string;
+begin
+  if fUpdatingBalance then Exit;
+  fUpdatingBalance := True;
+  try
+    RecorderMic185ReadChannelMode('', MIC185DefaultPollFrequencyHz, lSettings);
+    ReadSettingsFromUi(lSettings);
+    if RecorderMic185FindRegisteredHardwareCalibrationForRange(fRegistry,
+      fTag, lSettings.MeasRangeIndex) = nil then
+      lConversionHint := 'Номинальный пересчет диапазона: аппаратная ГХ выключена или отсутствует. '
+    else
+      lConversionHint := 'Пересчет по аппаратной ГХ канала. ';
+    Label13.Caption := cbActualRangeUnit.Text;
+    edHardBalanceCode.Text := IntToStr(fModuleSettings.HardBalance);
+    if not fModuleSettings.HardwareBalanceOn then
+      edHardBalanceCode.Text := IntToStr(CMic185DefaultHardBalance);
+    edSoftBalanceCode.Text := FloatToStr(fSoftBalance + fSoftBalanceFine);
+    edSoftBalanceUnit.Text := cbActualRangeUnit.Text;
+    edSoftBalance.Text := FloatToStr(RecorderMic185SoftwareBalanceValueForTag(
+      fRegistry, fTag, fSoftBalance + fSoftBalanceFine, lSettings,
+      cbActualRangeUnit.Text));
+    edSoftBalance.Enabled := RecorderMic185TrySoftwareBalanceCodeForTag(
+      fRegistry, fTag, 0, lSettings, cbActualRangeUnit.Text, lSoftCode);
+    edSoftBalance.ShowHint := True;
+    if edSoftBalance.Enabled then
+      edSoftBalance.Hint := lConversionHint +
+        'Баланс в единицах выхода DataSource, до канальных ГХ'
+    else
+      edSoftBalance.Hint := 'Редактирование недоступно: аппаратная ГХ нелинейна или коэффициент равен нулю.';
+    edHardBalance.Enabled := fModuleSettings.HardwareBalanceOn and
+      RecorderMic185TryHardwareBalanceCodeForTag(fRegistry, fTag, 0,
+        lSettings, cbActualRangeUnit.Text, lCode);
+    edHardBalance.ShowHint := True;
+    if not fModuleSettings.HardwareBalanceOn then
+    begin
+      edHardBalance.Text := '0';
+      edHardBalance.Hint := 'Аппаратная балансировка выключена. Сохраненный код ЦАП не изменяется.';
+    end
+    else
+    begin
+      edHardBalance.Text := FloatToStr(RecorderMic185HardwareBalanceValueForTag(
+        fRegistry, fTag, fModuleSettings.HardBalance, lSettings,
+        cbActualRangeUnit.Text));
+      if edHardBalance.Enabled then
+        edHardBalance.Hint := lConversionHint +
+          'Баланс в единицах выхода DataSource, до канальных ГХ'
+      else
+        edHardBalance.Hint := 'Редактирование недоступно: аппаратная ГХ нелинейна или коэффициент равен нулю.';
+    end;
+  finally
+    fUpdatingBalance := False;
+  end;
+end;
+
+procedure TRecorderMic185ChannelForm.SoftBalanceChanged(Sender: TObject);
+var
+  lSettings: TMic185ChannelProgramSettings;
+  lCode: Double;
+begin
+  if fUpdatingBalance or (not edSoftBalance.Enabled) then Exit;
+  RecorderMic185ReadChannelMode('', MIC185DefaultPollFrequencyHz, lSettings);
+  ReadSettingsFromUi(lSettings);
+  if RecorderMic185TrySoftwareBalanceCodeForTag(fRegistry, fTag,
+    TextToFloatDef(edSoftBalance.Text, NaN), lSettings, cbActualRangeUnit.Text,
+    lCode) then
+  begin
+    if SameValue(lCode, fSoftBalance + fSoftBalanceFine, 1E-10) then Exit;
+    fSoftBalance := Round(lCode);
+    fSoftBalanceFine := lCode - fSoftBalance;
+    edSoftBalanceCode.Text := FloatToStr(lCode);
+  end;
+end;
+
+procedure TRecorderMic185ChannelForm.HardBalanceChanged(Sender: TObject);
+var
+  lSettings: TMic185ChannelProgramSettings;
+  lValue: Double;
+  lCode: LongWord;
+begin
+  if fUpdatingBalance or (not edHardBalance.Enabled) then Exit;
+  lValue := TextToFloatDef(edHardBalance.Text, NaN);
+  RecorderMic185ReadChannelMode('', MIC185DefaultPollFrequencyHz, lSettings);
+  ReadSettingsFromUi(lSettings);
+  if RecorderMic185TryHardwareBalanceCodeForTag(fRegistry, fTag, lValue,
+    lSettings, cbActualRangeUnit.Text, lCode) then
+  begin
+    fModuleSettings.HardBalance := lCode;
+    edHardBalanceCode.Text := IntToStr(lCode);
+  end;
 end;
 
 procedure TRecorderMic185ChannelForm.ReadSettingsFromUi(
@@ -179,10 +329,8 @@ begin
     lPowerMa := TextToFloatDef(cbModulePower.Text, cbModulePower.ItemIndex);
     ASettings.PowerMaCode := Mic185PowerMaToCode(lPowerMa);
   end;
-  ASettings.SoftBalance := EnsureRange(
-    StrToIntDef(Trim(edSoftBalance.Text), 0),
-    -CMic185SoftBalanceMaxCode, CMic185SoftBalanceMaxCode);
-  ASettings.SoftBalanceFine := 0.0;
+  ASettings.SoftBalance := fSoftBalance;
+  ASettings.SoftBalanceFine := fSoftBalanceFine;
   if chkChannelShunt.Checked then
     ASettings.ShuntOn := 1
   else
@@ -195,9 +343,8 @@ end;
 procedure TRecorderMic185ChannelForm.ReadModuleSettingsFromUi(
   var ASettings: TMic185ModuleProgramSettings);
 begin
-  ASettings.HardBalance := LongWord(EnsureRange(
-    StrToIntDef(Trim(edHardBalance.Text), CMic185DefaultHardBalance),
-    0, CMic185HardBalanceDacMax));
+  if fModuleSettings.HardwareBalanceOn and edHardBalance.Enabled then
+    ASettings.HardBalance := fModuleSettings.HardBalance;
 end;
 
 procedure TRecorderMic185ChannelForm.UpdateActualRange;
@@ -235,7 +382,7 @@ begin
   edStrainSensitivity.Text := '2.000';
   edOuterResistance.Text := '200.000';
   edInnerResistance.Text := '10000';
-  edHardBalance.Text := IntToStr(fModuleSettings.HardBalance);
+  edHardBalanceCode.Text := IntToStr(fModuleSettings.HardBalance);
   chkChannelShunt.Checked := False;
   cbNominalRange.OnChange := @SettingsChanged;
   cbActualRangeUnit.OnChange := @SettingsChanged;
@@ -246,9 +393,14 @@ begin
   if ATag <> nil then
   begin
     Caption := 'Свойства канала ' + ATag.Address;
-    RecorderMic185ReadChannelMode(ATag.SourceValueMode, ATag.PollFrequencyHz,
-      lSettings);
+    RecorderMic185GetSourceChannelMode(fRegistry, ATag.SourceId, ATag.Address,
+      ATag.PollFrequencyHz, lSettings);
+    if Trim(ATag.SourceValueMode) <> '' then
+      RecorderMic185ReadChannelMode(ATag.SourceValueMode, ATag.PollFrequencyHz,
+        lSettings);
     edSoftBalance.Text := IntToStr(lSettings.SoftBalance);
+    fSoftBalance := lSettings.SoftBalance;
+    fSoftBalanceFine := lSettings.SoftBalanceFine;
     if lSettings.MeasRangeIndex <= CMic185Range05mV then
       cbNominalRange.ItemIndex := lSettings.MeasRangeIndex;
     if lSettings.CommutIndex <= CMic185CommutCalibr then
@@ -293,6 +445,10 @@ begin
     end;
   end;
   UpdateActualRange;
+  UpdateHardwareBalance;
+  edHardBalance.OnChange := @HardBalanceChanged;
+  edSoftBalance.OnChange := @SoftBalanceChanged;
+  UpdateModuleCurrent(False);
 end;
 
 procedure TRecorderMic185ChannelForm.SaveTag(ATag: TRecorderTag;

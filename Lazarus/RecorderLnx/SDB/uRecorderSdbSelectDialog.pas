@@ -60,6 +60,7 @@ type
     miCreateCalibration: TMenuItem;
     miCopyCalibration: TMenuItem;
     miPasteCalibration: TMenuItem;
+    miDeleteCalibration: TMenuItem;
     pcScaleData: TPageControl;
     pmSdbTree: TPopupMenu;
     pnBottom: TPanel;
@@ -86,6 +87,7 @@ type
     procedure miCreateCalibrationClick(Sender: TObject);
     procedure miCopyCalibrationClick(Sender: TObject);
     procedure miPasteCalibrationClick(Sender: TObject);
+    procedure miDeleteCalibrationClick(Sender: TObject);
     procedure pmSdbTreePopup(Sender: TObject);
     procedure treeSdbChange(Sender: TObject; Node: TTreeNode);
     procedure treeSdbCollapsed(Sender: TObject; Node: TTreeNode);
@@ -194,8 +196,32 @@ begin
   miCreateCalibration.Enabled := miCreateFolder.Enabled;
   miCopyCalibration.Enabled := (lItem <> nil) and
     (lItem.ItemKind = sikScale);
+  miDeleteCalibration.Enabled := miCopyCalibration.Enabled;
   miPasteCalibration.Enabled := (lItem <> nil) and
     (Trim(g_CopiedSdbCalibrationKey) <> '');
+end;
+
+procedure TRecorderSdbSelectDialog.miDeleteCalibrationClick(Sender: TObject);
+var
+  lItem: TRecorderSdbNode;
+  lKey, lParentKey, lError: string;
+begin
+  lItem := SelectedItem;
+  if (lItem = nil) or (lItem.ItemKind <> sikScale) then Exit;
+  lKey := lItem.ScaleInfo.Key;
+  lParentKey := PasteFolderKey(lItem);
+  if MessageDlg('Удаление ГХ', 'Удалить ГХ «' +
+    RecorderSdbNodeDisplayName(lItem) + '» из БДГХ?',
+    mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+  if not RecorderSdbDeleteCalibration(lKey, lError) then
+  begin
+    MessageDlg('Удаление ГХ', lError, mtError, [mbOK], 0);
+    Exit;
+  end;
+  if SameText(g_CopiedSdbCalibrationKey, lKey) then
+    g_CopiedSdbCalibrationKey := '';
+  if SameText(fSelectedKey, lKey) then fSelectedKey := '';
+  ReloadTree(lParentKey);
 end;
 
 procedure TRecorderSdbSelectDialog.miCopyCalibrationClick(Sender: TObject);
@@ -817,7 +843,7 @@ begin
   else if (fCalibrationEditor <> nil) and fCalibrationEditor.Visible and
     (fCalibrationDraft <> nil) and (fCalibrationKey <> '') then
   begin
-    fCalibrationEditor.ApplyChanges;
+    if not fCalibrationEditor.ApplyChanges then Exit;
     lKey := fCalibrationKey;
     if not RecorderSdbUpdateCalibration(lKey, fCalibrationDraft, lError) then
     begin

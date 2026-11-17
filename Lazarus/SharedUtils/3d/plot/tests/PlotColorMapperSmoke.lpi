@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG><ProjectOptions><Version Value="12"/><RequiredPackages>
+<Item><PackageName Value="LCL"/></Item><Item><PackageName Value="LazOpenGLContext"/></Item>
+</RequiredPackages><Units><Unit><Filename Value="PlotColorMapperSmoke.lpr"/><IsPartOfProject Value="True"/></Unit></Units></ProjectOptions>
+<CompilerOptions><Version Value="11"/><SearchPaths><OtherUnitFiles Value="..;../../contracts;../../core;../../interaction;../../io;../../lcl;../../render/opengl;../../motion;../../../components/chart_lzr"/><UnitOutputDirectory Value="lib/color-mapper-$(TargetCPU)-$(TargetOS)"/></SearchPaths></CompilerOptions></CONFIG>
+

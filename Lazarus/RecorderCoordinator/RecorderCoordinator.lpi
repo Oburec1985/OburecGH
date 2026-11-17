@@ -71,6 +71,10 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="Service/uCoordinatorDbStatus.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="Service/uCoordinatorWakeOnLan.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>

@@ -40,6 +40,7 @@ type
     fPipelineNames: TStrings;
     fPipelineMode: Boolean;
     fPickMode: Boolean;
+    fContextTag: TRecorderTag;
     procedure RefreshGrid;
     procedure RefreshPipelineSensitivity;
     procedure LayoutBottomPanel;
@@ -54,7 +55,7 @@ type
     procedure EditList(AList: TRecorderCalibrationList);
     procedure PickListItem(AList: TRecorderCalibrationList);
     procedure EditPipeline(AList: TRecorderCalibrationList;
-      APipelineNames: TStrings);
+      APipelineNames: TStrings; AContextTag: TRecorderTag = nil);
     procedure PickPipelineItem(AList: TRecorderCalibrationList;
       APipelineNames: TStrings);
   end;
@@ -62,14 +63,51 @@ type
 function ShowRecorderCalibrationListDialog(AOwner: TComponent;
   AList: TRecorderCalibrationList; out ASelected: TRecorderCalibration): Boolean;
 function ShowRecorderCalibrationPipelineDialog(AOwner: TComponent;
-  AList: TRecorderCalibrationList; APipelineNames: TStrings): Boolean;
+  AList: TRecorderCalibrationList; APipelineNames: TStrings;
+  AContextTag: TRecorderTag = nil): Boolean;
+function RecorderCalibrationPipelineInputUnit(ATag: TRecorderTag;
+  AList: TRecorderCalibrationList; APipelineNames: TStrings;
+  APipelineIndex: Integer): string;
 function ShowRecorderCalibrationPipelineItemDialog(AOwner: TComponent;
   AList: TRecorderCalibrationList; APipelineNames: TStrings;
   out ASelectedIndex: Integer): Boolean;
 
 implementation
 
+uses uRecorderDataSources;
+
 {$R *.lfm}
+
+function RecorderCalibrationPipelineInputUnit(ATag: TRecorderTag;
+  AList: TRecorderCalibrationList; APipelineNames: TStrings;
+  APipelineIndex: Integer): string;
+var
+  lSource: IRecorderDataSource;
+  lTemplate, lPrepared: TRecorderCalibration;
+  I, J: Integer;
+begin
+  Result := '';
+  if ATag = nil then Exit;
+  if Supports(ATag.GetSource, IRecorderDataSource, lSource) then
+    Result := lSource.GetUnits(ATag)
+  else if ATag.HardwareCalibrationEnabled then
+    Result := ATag.SourceHardwareOutputUnitName;
+  if Result = '' then Result := ATag.SourceUnitName;
+  if (APipelineNames = nil) or (AList = nil) then Exit;
+  for I := 0 to Min(APipelineIndex, APipelineNames.Count) - 1 do
+    if RecorderCalibrationStepEnabled(APipelineNames, I) then
+    begin
+      lTemplate := nil;
+      for J := 0 to AList.Count - 1 do
+        if SameText(AList[J].Name, APipelineNames[I]) then
+        begin lTemplate := AList[J]; Break; end;
+      if lTemplate = nil then Continue;
+      lPrepared := RecorderPrepareTagCalibration(ATag, lTemplate, Result);
+      try
+        if Trim(lPrepared.UnitOut) <> '' then Result := lPrepared.UnitOut;
+      finally lPrepared.Free; end;
+    end;
+end;
 
 procedure TRecorderCalibrationListDialog.FormCreate(Sender: TObject);
 begin
@@ -122,6 +160,7 @@ end;
 
 procedure TRecorderCalibrationListDialog.EditList(AList: TRecorderCalibrationList);
 begin
+  fContextTag := nil;
   fList := AList;
   fPipelineNames := nil;
   fPipelineMode := False;
@@ -145,8 +184,9 @@ begin
 end;
 
 procedure TRecorderCalibrationListDialog.EditPipeline(AList: TRecorderCalibrationList;
-  APipelineNames: TStrings);
+  APipelineNames: TStrings; AContextTag: TRecorderTag);
 begin
+  fContextTag := AContextTag;
   fList := AList;
   fPipelineNames := APipelineNames;
   fPipelineMode := True;
@@ -345,14 +385,19 @@ begin
   if lCalibration = nil then
     Exit;
 
-  lDraft := lCalibration.Clone;
+  lDraft := nil;
   try
-    if not (((lDraft.Kind = rckStrain) and
-      ShowRecorderStrainCalibrationDialog(Self, lDraft)) or
-      ((lDraft.Kind <> rckStrain) and
-      ShowRecorderCalibrationPropertiesDialog(Self, lDraft))) then
-      Exit;
-
+  if lCalibration.Kind = rckStrain then
+  begin
+    if not ShowRecorderTagStrainCalibrationDialog(Self, fContextTag,
+      lCalibration, RecorderCalibrationPipelineInputUnit(fContextTag, fList,
+        fPipelineNames, lIndex), lDraft) then Exit;
+  end
+  else
+  begin
+    lDraft := lCalibration.Clone;
+    if not ShowRecorderCalibrationPropertiesDialog(Self, lDraft) then Exit;
+  end;
     if Trim(lDraft.Name) = '' then
     begin
       MessageDlg('Сохранение ГХ', 'Имя ГХ не может быть пустым.',
@@ -379,13 +424,15 @@ begin
       Exit;
     end;
 
-    lCalibration.Assign(lDraft);
+    if (fContextTag <> nil) and (fContextTag.OwnerRegistry <> nil) then
+      fContextTag.OwnerRegistry.CommitCalibrationEdit(lCalibration, lDraft)
+    else lCalibration.Assign(lDraft);
     if lSdbKey <> '' then
       lCalibration.SdbKey := lSdbKey;
-    if fPipelineMode and (fPipelineNames <> nil) and
-      (lIndex < fPipelineNames.Count) and
-      SameText(fPipelineNames[lIndex], lOldName) then
-      fPipelineNames[lIndex] := lCalibration.Name;
+    if fPipelineMode and (fPipelineNames <> nil) then
+      for I := 0 to fPipelineNames.Count - 1 do
+        if SameText(fPipelineNames[I], lOldName) then
+          fPipelineNames[I] := lCalibration.Name;
     RefreshGrid;
   finally
     lDraft.Free;
@@ -396,7 +443,7 @@ function TRecorderCalibrationListDialog.TryGetPipelineSensitivity(
   out AValue: Double; out AUnitIn, AUnitOut: string): Boolean;
 var
   I: Integer;
-  lCalibration: TRecorderCalibration;
+  lCalibration, lTemplate: TRecorderCalibration;
   lConversion: Double;
   lScale: Double;
   lPreviousUnit: string;
@@ -413,7 +460,10 @@ begin
   begin
     if not RecorderCalibrationStepEnabled(fPipelineNames, I) then
       Continue;
-    lCalibration := CalibrationByName(fPipelineNames[I]);
+    lTemplate := CalibrationByName(fPipelineNames[I]);
+    lCalibration := RecorderPrepareTagCalibration(fContextTag, lTemplate,
+      RecorderCalibrationPipelineInputUnit(fContextTag, fList, fPipelineNames, I));
+    try
     if not TryGetCalibrationScaleFactor(lCalibration, lScale) then
       Exit;
     if AUnitIn = '' then
@@ -428,6 +478,7 @@ begin
     end;
     AValue := AValue * lScale;
     lPreviousUnit := Trim(lCalibration.UnitOut);
+    finally lCalibration.Free; end;
   end;
   AUnitOut := lPreviousUnit;
   if SameValue(AValue, 0.0) then
@@ -455,6 +506,11 @@ begin
         if not SameValue(ACalibration.Offset, 0.0) then
           Exit;
         AScale := ACalibration.Scale;
+      end;
+    rckStrain:
+      begin
+        if (ACalibration.K2 <> 0) or (ACalibration.Offset <> 0) then Exit;
+        AScale := ACalibration.K1;
       end;
     rckPiecewiseLinear:
       begin
@@ -586,7 +642,8 @@ begin
 end;
 
 function ShowRecorderCalibrationPipelineDialog(AOwner: TComponent;
-  AList: TRecorderCalibrationList; APipelineNames: TStrings): Boolean;
+  AList: TRecorderCalibrationList; APipelineNames: TStrings;
+  AContextTag: TRecorderTag): Boolean;
 var
   lDialog: TRecorderCalibrationListDialog;
   lWorkingNames: TStringList;
@@ -596,7 +653,7 @@ begin
   try
     if APipelineNames <> nil then
       lWorkingNames.Assign(APipelineNames);
-    lDialog.EditPipeline(AList, lWorkingNames);
+    lDialog.EditPipeline(AList, lWorkingNames, AContextTag);
     Result := lDialog.ShowModal = mrOk;
     if Result and (APipelineNames <> nil) then
     begin

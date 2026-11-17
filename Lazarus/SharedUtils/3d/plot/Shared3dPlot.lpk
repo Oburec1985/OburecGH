@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <Package Version="5">
+    <Name Value="Shared3dPlot"/>
+    <Type Value="RunAndDesignTime"/>
+    <CompilerOptions>
+      <Version Value="11"/>
+      <SearchPaths>
+        <OtherUnitFiles Value="../..;../contracts;../core;../interaction;../io;../lcl;../render/opengl;../motion;../../components/chart_lzr"/>
+        <UnitOutputDirectory Value="lib/$(TargetCPU)-$(TargetOS)"/>
+      </SearchPaths>
+    </CompilerOptions>
+    <Files>
+      <Item><Filename Value="u3dPlotWidget.pas"/><HasRegisterProc Value="True"/><UnitName Value="u3dPlotWidget"/></Item>
+      <Item><Filename Value="u3dPlotData.pas"/><UnitName Value="u3dPlotData"/></Item>
+      <Item><Filename Value="u3dPlotTicks.pas"/><UnitName Value="u3dPlotTicks"/></Item>
+      <Item><Filename Value="u3dPlotSections.pas"/><UnitName Value="u3dPlotSections"/></Item>
+      <Item><Filename Value="u3dPlotSliceCharts.pas"/><HasRegisterProc Value="True"/><UnitName Value="u3dPlotSliceCharts"/></Item>
+    </Files>
+    <RequiredPkgs>
+      <Item><PackageName Value="LCL"/></Item>
+      <Item><PackageName Value="LazOpenGLContext"/></Item>
+    </RequiredPkgs>
+  </Package>
+</CONFIG>

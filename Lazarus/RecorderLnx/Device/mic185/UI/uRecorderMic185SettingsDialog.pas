@@ -531,10 +531,8 @@ end;
 procedure TRecorderMic185SettingsForm.UpdateGridRow(ARow: Integer;
   ATag: TRecorderTag);
 var
-  lHardMv: Double;
   lHardValue: Double;
   lSettings: TMic185ChannelProgramSettings;
-  lSoftCode: LongInt;
   lSoftValue: Double;
   lUnitName: string;
 begin
@@ -552,19 +550,13 @@ begin
       lUnitName := RecorderMic185RangeUnitText(lSettings.MeasRangeIndex);
     gridChannels.Cells[2, ARow] := RecorderMic185EffectiveRangeTextForTag(
       fRegistry, ATag, lSettings, lUnitName);
-    if fModuleSettings.HardBalance = 0 then
-      lHardMv := 0.0
+    if fModuleSettings.HardwareBalanceOn then
+      lHardValue := RecorderMic185HardwareBalanceValueForTag(fRegistry, ATag,
+        fModuleSettings.HardBalance, lSettings, lUnitName)
     else
-      lHardMv := (Int64(fModuleSettings.HardBalance) -
-        CMic185DefaultHardBalance) *
-        RecorderMic185RangeMax(lSettings.MeasRangeIndex) /
-        CMic185DefaultHardBalance;
-    lHardValue := RecorderMic185ConvertUnitValueForTag(fRegistry, ATag,
-      lHardMv, lSettings, lUnitName);
-    lSoftCode := lSettings.SoftBalance + Round(lSettings.SoftBalanceFine);
-    lSoftValue := RecorderMic185ConvertUnitValueForTag(fRegistry, ATag,
-      RecorderMic185SoftBalanceCodeToMv(lSoftCode,
-      lSettings.MeasRangeIndex), lSettings, lUnitName);
+      lHardValue := 0.0;
+    lSoftValue := RecorderMic185SoftwareBalanceValueForTag(fRegistry, ATag,
+      lSettings.SoftBalance + lSettings.SoftBalanceFine, lSettings, lUnitName);
     gridChannels.Cells[3, ARow] := Format('%.4g %s',
       [lHardValue, lUnitName]);
     gridChannels.Cells[4, ARow] := Format('%.4g %s',
@@ -825,6 +817,11 @@ var
   lChannels: array of Integer;
   lMessages: TStringList;
   lRows: TRecorderMic185RowArray;
+  lTags: TList;
+  lSource: IRecorderDataSource;
+  lBalance: IRecorderZeroBalanceSupport;
+  lTag: TRecorderTag;
+  lResult: Boolean;
 begin
   StoreAllGridTags;
   GetSelectedMeasurementRows(lRows);
@@ -838,9 +835,28 @@ begin
     lChannels[I] := lRows[I] - 1;
 
   lMessages := TStringList.Create;
+  lTags := TList.Create;
   try
-    if RecorderMic185ZeroBalanceChannels(fRegistry, BuildSourceId, lChannels,
-      lMessages) then
+    for I := 0 to High(lRows) do
+    begin
+      lTag := EnsureTagForGridRow(lRows[I]);
+      if lTag <> nil then lTags.Add(lTag);
+    end;
+    lSource := nil;
+    if fDataSources <> nil then
+      lSource := fDataSources.FindSource(BuildSourceId);
+    if (lSource = nil) and (lTags.Count > 0) then
+      Supports(TRecorderTag(lTags[0]).GetSource, IRecorderDataSource, lSource);
+    if (lSource <> nil) and Supports(lSource, IRecorderZeroBalanceSupport, lBalance) then
+      lResult := lBalance.ZeroBalanceTags(Self, lTags, lMessages)
+    else
+    begin
+      lResult := RecorderMic185ZeroBalanceChannels(fRegistry, BuildSourceId,
+        lChannels, lMessages);
+      if lResult and (fDataSources <> nil) then
+        fDataSources.RefreshSourceRuntimeTransforms(BuildSourceId);
+    end;
+    if lResult then
     begin
       LoadChannelSettingsFromSource;
       FillGrid;
@@ -850,6 +866,7 @@ begin
     else
       ShowMessage('Не удалось выполнить балансировку MIC183/185.');
   finally
+    lTags.Free;
     lMessages.Free;
   end;
 end;

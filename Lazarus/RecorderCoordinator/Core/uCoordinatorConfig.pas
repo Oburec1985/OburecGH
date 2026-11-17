@@ -261,7 +261,9 @@ var
 begin
   inherited Create;
   fFileName := AFileName;
-  InitializeSharedRecorderPaths(AFileName);
+  { Recorder bootstrap paths still belong to the installation. Moving the
+    panel's own INI must not reinterpret its parent as Recorder's data root. }
+  InitializeSharedRecorderPaths(ChangeFileExt(ParamStr(0), '.ini'));
   { Cache the installation's bootstrap locations before applying the
     machine's independent runtime Mera Files directory. }
   if gBootstrapDefaultSql = '' then
@@ -333,24 +335,28 @@ end;
 
 procedure TCoordinatorConfig.Load;
 var
-  lIni: TIniFile;
+  lIni: TCoordinatorBufferedIni;
   lAgentPort, lCount, lIndex: Integer;
   lStorage: TStorageConfig;
-  lSection, lCandidate, lStoredSqlConfig: string;
-  lSqlConfigChanged, lProjectFromApp: Boolean;
+  lSection, lCandidate, lStoredSqlConfig, lRelativeBase: string;
+  lSqlConfigChanged, lProjectFromApp, lIdentityChanged: Boolean;
 begin
   ClearStorages;
   fHosts.Clear;
   fSqlAppConfigFile := '';
+  lIdentityChanged := False;
+  BeginCoordinatorConfigAccess(fFileName);
+  try
   if not FileExists(fFileName) then
   begin
     lStorage := AddStorage;
     lStorage.Name := 'Локальный архив';
     lStorage.RootPath := IncludeTrailingPathDelimiter(ExtractFilePath(fFileName)) + 'archive';
-    lIni := TIniFile.Create(fFileName);
+    lIni := TCoordinatorBufferedIni.Create(fFileName);
     try
       try
         lIni.WriteString('coordinator', 'instance_id', CoordinatorId);
+        lIni.Commit;
         ControlIdentityPersistent := True;
       except
         { A read-only installation must still be able to start. The GUI
@@ -362,9 +368,9 @@ begin
     end;
     Exit;
   end;
-  BeginCoordinatorConfigAccess;
-  lIni := TIniFile.Create(fFileName);
+  lIni := nil;
   try
+    lIni := TCoordinatorBufferedIni.Create(fFileName);
     ListenAddress := lIni.ReadString('service', 'listen', ListenAddress);
     Port := lIni.ReadInteger('service', 'port', Port);
     EventWindowSec := lIni.ReadInteger('service', 'event_window_sec', EventWindowSec);
@@ -392,6 +398,7 @@ begin
     begin
       try
         lIni.WriteString('coordinator', 'instance_id', CoordinatorId);
+        lIdentityChanged := True;
         ControlIdentityPersistent := True;
       except
         ControlIdentityPersistent := False;
@@ -407,8 +414,14 @@ begin
     SqlDbConfigFile := RepairLegacySqlConfigPath(lStoredSqlConfig);
     if (Trim(SqlDbConfigFile) <> '') and
       (not IsAbsoluteConfigPath(SqlDbConfigFile)) then
+    begin
+      lRelativeBase := lIni.ReadString('rcpanel_migration',
+        'legacy_config_directory', ExtractFilePath(fFileName));
+      if not IsAbsoluteConfigPath(lRelativeBase) then
+        lRelativeBase := ExtractFilePath(fFileName);
       SqlDbConfigFile := ExpandFileName(IncludeTrailingPathDelimiter(
-        ExtractFilePath(fFileName)) + SqlDbConfigFile);
+        lRelativeBase) + SqlDbConfigFile);
+    end;
     { Older releases saved their automatically selected default-project SQL
       file as though it were a fixed user choice. Only that exact default is
       migrated; arbitrary explicit project paths remain untouched. }
@@ -479,8 +492,9 @@ begin
         lIni.WriteString('events', 'sql_db_config', fSqlAppConfigFile)
       else
         lIni.WriteString('events', 'sql_db_config', SqlDbConfigFile);
-      lIni.UpdateFile;
+      lIni.Commit;
     end;
+    if lIdentityChanged and not lSqlConfigChanged then lIni.Commit;
     lCount := lIni.ReadInteger('hosts', 'count', 0);
     for lIndex := 0 to lCount - 1 do
       AddHost(lIni.ReadString('host.' + IntToStr(lIndex), 'id', ''),
@@ -498,20 +512,23 @@ begin
     end;
   finally
     lIni.Free;
+  end;
+  finally
     EndCoordinatorConfigAccess;
   end;
 end;
 
 procedure TCoordinatorConfig.Save;
 var
-  lIni: TIniFile;
+  lIni: TCoordinatorBufferedIni;
   lIndex: Integer;
   lStorage: TStorageConfig;
   lSection: string;
 begin
-  BeginCoordinatorConfigAccess;
-  lIni := TIniFile.Create(fFileName);
+  BeginCoordinatorConfigAccess(fFileName);
   try
+    lIni := TCoordinatorBufferedIni.Create(fFileName);
+    try
     lIni.WriteString('service', 'listen', ListenAddress);
     lIni.WriteInteger('service', 'port', Port);
     lIni.WriteInteger('service', 'event_window_sec', EventWindowSec);
@@ -542,9 +559,11 @@ begin
       lIni.WriteString(lSection, 'host', lStorage.Host);
       lIni.WriteString(lSection, 'user', lStorage.UserName);
     end;
-    lIni.UpdateFile;
-  finally
+    lIni.Commit;
+    finally
     lIni.Free;
+    end;
+  finally
     EndCoordinatorConfigAccess;
   end;
 end;

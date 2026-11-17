@@ -41,6 +41,9 @@ type
     fPixelTabSpace: TChartPixelRect;     // Пиксельные отступы от рамки до вьюпорта графиков (лево, верх, право, низ)
     fXMinValue: Double;                  // Минимальное значение шкалы X для всей страницы
     fXMaxValue: Double;                  // Максимальное значение шкалы X для всей страницы
+    fXDateTimeFormat:Boolean;
+    fXDateTimeUserSet:Boolean;
+    fXDateTimeOrigin:Double;
     fXScale: TChartAxisScale;            // Тип шкалы X страницы (линейная/логарифм)
     fPresetMinXValue: Double;            // Преднастроенный минимум шкалы X
     fPresetMaxXValue: Double;            // Преднастроенный максимум шкалы X
@@ -64,6 +67,10 @@ type
     property PixelTabSpace: TChartPixelRect read fPixelTabSpace write fPixelTabSpace;
     property XMinValue: Double read fXMinValue write fXMinValue;
     property XMaxValue: Double read fXMaxValue write fXMaxValue;
+    { When set, X is seconds since XDateTimeOrigin (UTC TDateTime). }
+    property XDateTimeFormat:Boolean read fXDateTimeFormat write fXDateTimeFormat;
+    property XDateTimeOrigin:Double read fXDateTimeOrigin write fXDateTimeOrigin;
+    property XDateTimeUserSet:Boolean read fXDateTimeUserSet write fXDateTimeUserSet;
     property XScale: TChartAxisScale read fXScale write fXScale;
     property PresetMinXValue: Double read fPresetMinXValue write fPresetMinXValue;
     property PresetMaxXValue: Double read fPresetMaxXValue write fPresetMaxXValue;
@@ -82,8 +89,18 @@ type
   TChartPage = cBasePage;
 
 procedure ChartPageApplyUserXValue(APage: TChartPage; AIsMin: Boolean; AValue: Double);
+function ChartFormatDateTimeX(AValue,AOrigin:Double):string;
 
 implementation
+uses SysUtils, Math, DateUtils;
+
+function ChartFormatDateTimeX(AValue,AOrigin:Double):string;
+var D:Double;
+begin
+ D:=AOrigin+AValue/86400.0;
+ if IsNan(D) or IsInfinite(D) or (D<1) or (D>2958465) then Exit('—');
+ Result:=FormatDateTime('dd.mm.yy hh:nn:ss',UniversalTimeToLocal(D));
+end;
 
 { cBasePage }
 
@@ -108,6 +125,9 @@ begin
   SetFloatRect(0.04, 0.06, 0.96, 0.94);
   fXMinValue := 0;
   fXMaxValue := 1;
+  fXDateTimeFormat := False;
+  fXDateTimeUserSet := False;
+  fXDateTimeOrigin := 0;
   fXScale := casLinear;
   fPresetMinXValue := fXMinValue;
   fPresetMaxXValue := fXMaxValue;

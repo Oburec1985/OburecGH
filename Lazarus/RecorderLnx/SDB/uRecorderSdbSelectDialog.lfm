@@ -386,5 +386,9 @@ object RecorderSdbSelectDialog: TRecorderSdbSelectDialog
     ShortCut = 16470
     OnClick = miPasteCalibrationClick
   end
+  object miDeleteCalibration: TMenuItem
+    Caption = 'Удалить ГХ...'
+    OnClick = miDeleteCalibrationClick
+  end
 end
 end

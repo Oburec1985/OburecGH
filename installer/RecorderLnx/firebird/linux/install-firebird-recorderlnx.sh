@@ -418,8 +418,12 @@ root=/var/opt/mera/RecorderCoordinator/archive
 host=
 user=
 EOF
+    normalize_rcpanel_config "$config_file"
   fi
-  normalize_rcpanel_config "$config_file"
+
+  # Existing user settings (including SQL profile, hosts and exclusions) belong
+  # to the operator. Updates replace the executable, never normalize this INI.
+  # RCPanel migrates a legacy adjacent INI to its stable user configuration path.
 
   runtime_user="$(desktop_user)"
   if [ -n "$runtime_user" ]; then

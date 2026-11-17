@@ -48,6 +48,17 @@ function RecorderStrainExcitationKindName(
 
 implementation
 
+function ReadStrainNumber(const AText: string; ADefault: Double): Double;
+var
+  lFormat: TFormatSettings;
+begin
+  lFormat := DefaultFormatSettings;
+  lFormat.DecimalSeparator := '.';
+  lFormat.ThousandSeparator := #0;
+  Result := StrToFloatDef(StringReplace(Trim(AText), ',', '.', [rfReplaceAll]),
+    ADefault, lFormat);
+end;
+
 constructor TRecorderStrainConfig.Create;
 begin
   Scheme := rssQuarterActive;
@@ -81,18 +92,18 @@ begin
     OutputUnit := TRecorderStrainOutputUnit(EnsureRange(lValue, Ord(Low(OutputUnit)), Ord(High(OutputUnit))));
     lValue := StrToIntDef(L.Values['excitationKind'], Ord(ExcitationKind));
     ExcitationKind := TRecorderStrainExcitationKind(EnsureRange(lValue, Ord(Low(ExcitationKind)), Ord(High(ExcitationKind))));
-    ExcitationValue := StrToFloatDef(L.Values['excitation'], ExcitationValue);
-    GaugeFactor := StrToFloatDef(L.Values['gaugeFactor'], GaugeFactor);
-    Poisson := StrToFloatDef(L.Values['poisson'], Poisson);
+    ExcitationValue := ReadStrainNumber(L.Values['excitation'], ExcitationValue);
+    GaugeFactor := ReadStrainNumber(L.Values['gaugeFactor'], GaugeFactor);
+    Poisson := ReadStrainNumber(L.Values['poisson'], Poisson);
     if L.Values['youngMPa'] <> '' then
-      YoungMPa := StrToFloatDef(L.Values['youngMPa'], YoungMPa)
+      YoungMPa := ReadStrainNumber(L.Values['youngMPa'], YoungMPa)
     else if L.Values['youngPa'] <> '' then
-      YoungMPa := StrToFloatDef(L.Values['youngPa'], YoungMPa * 1E6) / 1E6;
-    NominalResistanceOhm := StrToFloatDef(L.Values['resistance'], NominalResistanceOhm);
-    TemperatureDeltaC := StrToFloatDef(L.Values['deltaT'], TemperatureDeltaC);
-    GaugeTcr := StrToFloatDef(L.Values['tcr'], GaugeTcr);
-    MaterialExpansion := StrToFloatDef(L.Values['expansion'], MaterialExpansion);
-    MaxMicrostrain := StrToFloatDef(L.Values['maxMicrostrain'], MaxMicrostrain);
+      YoungMPa := ReadStrainNumber(L.Values['youngPa'], YoungMPa * 1E6) / 1E6;
+    NominalResistanceOhm := ReadStrainNumber(L.Values['resistance'], NominalResistanceOhm);
+    TemperatureDeltaC := ReadStrainNumber(L.Values['deltaT'], TemperatureDeltaC);
+    GaugeTcr := ReadStrainNumber(L.Values['tcr'], GaugeTcr);
+    MaterialExpansion := ReadStrainNumber(L.Values['expansion'], MaterialExpansion);
+    MaxMicrostrain := ReadStrainNumber(L.Values['maxMicrostrain'], MaxMicrostrain);
   finally L.Free; end;
 end;
 
@@ -115,23 +126,26 @@ begin
 end;
 
 function TRecorderStrainConfig.Save: string;
-var L: TStringList;
+var L: TStringList; lFormat: TFormatSettings;
 begin
+  lFormat := DefaultFormatSettings;
+  lFormat.DecimalSeparator := '.';
+  lFormat.ThousandSeparator := #0;
   L := TStringList.Create;
   try
     L.Values['scheme'] := IntToStr(Ord(Scheme));
     L.Values['input'] := IntToStr(Ord(InputUnit));
     L.Values['output'] := IntToStr(Ord(OutputUnit));
     L.Values['excitationKind'] := IntToStr(Ord(ExcitationKind));
-    L.Values['excitation'] := FloatToStr(ExcitationValue);
-    L.Values['gaugeFactor'] := FloatToStr(GaugeFactor);
-    L.Values['poisson'] := FloatToStr(Poisson);
-    L.Values['youngMPa'] := FloatToStr(YoungMPa);
-    L.Values['resistance'] := FloatToStr(NominalResistanceOhm);
-    L.Values['deltaT'] := FloatToStr(TemperatureDeltaC);
-    L.Values['tcr'] := FloatToStr(GaugeTcr);
-    L.Values['expansion'] := FloatToStr(MaterialExpansion);
-    L.Values['maxMicrostrain'] := FloatToStr(MaxMicrostrain);
+    L.Values['excitation'] := FloatToStr(ExcitationValue, lFormat);
+    L.Values['gaugeFactor'] := FloatToStr(GaugeFactor, lFormat);
+    L.Values['poisson'] := FloatToStr(Poisson, lFormat);
+    L.Values['youngMPa'] := FloatToStr(YoungMPa, lFormat);
+    L.Values['resistance'] := FloatToStr(NominalResistanceOhm, lFormat);
+    L.Values['deltaT'] := FloatToStr(TemperatureDeltaC, lFormat);
+    L.Values['tcr'] := FloatToStr(GaugeTcr, lFormat);
+    L.Values['expansion'] := FloatToStr(MaterialExpansion, lFormat);
+    L.Values['maxMicrostrain'] := FloatToStr(MaxMicrostrain, lFormat);
     Result := StringReplace(Trim(L.Text), LineEnding, ';', [rfReplaceAll]);
   finally L.Free; end;
 end;

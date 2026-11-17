@@ -42,6 +42,12 @@ function RecorderMic185ApplyCurrentCalibration(
 function RecorderMic185ApplyCachedCurrentCalibration(
   ARegistry: TRecorderTagRegistry; ATag: TRecorderTag;
   ANominalPowerMa: Double): Double;
+{ Cold/model preparation. The current GX is selected per channel; cache-only
+  never loads a file and neither path resolves identity through hardware I/O. }
+function RecorderMic185EffectiveCalibratedCurrent(
+  ARegistry: TRecorderTagRegistry; ATag: TRecorderTag;
+  ANominalPowerMa: Double; ACachedOnly: Boolean;
+  out AHasCalibration: Boolean): Double;
 
 function RecorderMic185TryExtractHardwareKx(ACalibration: TRecorderCalibration;
   out AK, AB: Double): Boolean;
@@ -53,6 +59,11 @@ function RecorderMic185HardwareCalibrationDisplayText(
 { Presence only: never loads a calibration, changes enable flags or contacts hardware. }
 function RecorderMic185HasHardwareCalibration(ARegistry: TRecorderTagRegistry;
   ASerial: LongWord; ARangeIndex, AChannelNumber: Integer): Boolean;
+{ Registered model only, including an unsaved range selection; never probes or
+  loads files and never changes the tag's assigned calibration. }
+function RecorderMic185FindRegisteredHardwareCalibrationForRange(
+  ARegistry: TRecorderTagRegistry; ATag: TRecorderTag;
+  ARangeIndex: LongWord): TRecorderCalibration;
 
 implementation
 
@@ -257,6 +268,38 @@ begin
   finally
     lParts.Free;
   end;
+end;
+
+function RecorderMic185FindRegisteredHardwareCalibrationForRange(
+  ARegistry: TRecorderTagRegistry; ATag: TRecorderTag;
+  ARangeIndex: LongWord): TRecorderCalibration;
+var
+  lSerial, lVersion: LongWord;
+  lOldRange, lChannel: Integer;
+  lSettings: TMic185ChannelProgramSettings;
+begin
+  Result := nil;
+  if (ARegistry = nil) or (ATag = nil) or
+    (not ATag.HardwareCalibrationEnabled) then Exit;
+  if Mic185TryParseCalibrationName(ATag.HardwareCalibrationName,
+    lSerial, lOldRange, lChannel) then
+    Exit(ARegistry.FindCalibrationByName(RecorderMic185MakeHardwareCalibrationName(
+      lSerial, ARangeIndex, lChannel)));
+  RecorderMic185GetSourceChannelMode(ARegistry, ATag.SourceId, ATag.Address,
+    ATag.PollFrequencyHz, lSettings);
+  if Trim(ATag.SourceValueMode) <> '' then
+    RecorderMic185ReadChannelMode(ATag.SourceValueMode, ATag.PollFrequencyHz,
+      lSettings);
+  if lSettings.MeasRangeIndex = ARangeIndex then
+  begin
+    Result := ARegistry.FindTagHardwareCalibration(ATag);
+    if Result <> nil then Exit;
+  end;
+  lChannel := RecorderMic185ChannelAddressToIndex(ATag.Address) + 1;
+  if RecorderMic185GetKnownIdentity(ARegistry, ATag.SourceId, lSerial,
+    lVersion) and (lSerial > 0) and (lChannel > 0) then
+    Result := ARegistry.FindCalibrationByName(RecorderMic185MakeHardwareCalibrationName(
+      lSerial, ARangeIndex, lChannel));
 end;
 
 function Mic185ResolveSerialFromTag(ARegistry: TRecorderTagRegistry;
@@ -721,57 +764,55 @@ begin
   end;
 end;
 
-function RecorderMic185ApplyCachedCurrentCalibration(
+function RecorderMic185EffectiveCalibratedCurrent(
   ARegistry: TRecorderTagRegistry; ATag: TRecorderTag;
-  ANominalPowerMa: Double): Double;
+  ANominalPowerMa: Double; ACachedOnly: Boolean;
+  out AHasCalibration: Boolean): Double;
 var
   lCalibration: TRecorderCalibration;
   lChannelIndex, lChannelNumber, lRangeIndex: Integer;
-  lSerial: LongWord;
+  lSerial, lVersion: LongWord;
+  lK, lB: Double;
 begin
+  AHasCalibration := False;
   Result := ANominalPowerMa;
   if (ARegistry = nil) or (ATag = nil) or SameValue(ANominalPowerMa, 0.0) then
     Exit;
   lChannelIndex := RecorderMic185ChannelAddressToIndex(ATag.Address);
-  if (lChannelIndex < 0) or
-    not Mic185TryParseCalibrationName(ATag.HardwareCalibrationName, lSerial,
-      lRangeIndex, lChannelNumber) then Exit;
+  if lChannelIndex < 0 then Exit;
+  if not Mic185TryParseCalibrationName(ATag.HardwareCalibrationName, lSerial,
+    lRangeIndex, lChannelNumber) and
+    not RecorderMic185GetKnownIdentity(ARegistry, ATag.SourceId, lSerial, lVersion) then Exit;
   lCalibration := ARegistry.FindCalibrationByName(
     RecorderMic185MakeCurrentCalibrationName(lSerial, lChannelIndex + 1));
+  if (lCalibration = nil) and not ACachedOnly then
+    Mic185LoadCachedCurrentCalibration(ARegistry, lSerial, lChannelIndex,
+      lK, lB, lCalibration);
   if lCalibration = nil then Exit;
   Result := lCalibration.Transform(ANominalPowerMa);
-  if SameValue(Result, 0.0, 1E-9) or (Result <> Result) then
-    Result := ANominalPowerMa;
+  if (Result <= 1E-9) or IsNan(Result) or IsInfinite(Result) then
+    Result := ANominalPowerMa
+  else AHasCalibration := True;
+end;
+
+function RecorderMic185ApplyCachedCurrentCalibration(
+  ARegistry: TRecorderTagRegistry; ATag: TRecorderTag;
+  ANominalPowerMa: Double): Double;
+var
+  lCalibrated: Boolean;
+begin
+  Result := RecorderMic185EffectiveCalibratedCurrent(ARegistry, ATag,
+    ANominalPowerMa, True, lCalibrated);
 end;
 
 function RecorderMic185ApplyCurrentCalibration(
   ARegistry: TRecorderTagRegistry; ATag: TRecorderTag;
   ANominalPowerMa: Double): Double;
 var
-  lB: Double;
-  lCalibration: TRecorderCalibration;
-  lChannelIndex: Integer;
-  lChannelNumber: Integer;
-  lK: Double;
-  lRangeIndex: Integer;
-  lSerial: LongWord;
+  lCalibrated: Boolean;
 begin
-  Result := ANominalPowerMa;
-  if (ARegistry = nil) or (ATag = nil) or SameValue(ANominalPowerMa, 0.0) then
-    Exit;
-  lChannelIndex := RecorderMic185ChannelAddressToIndex(ATag.Address);
-  if lChannelIndex < 0 then
-    Exit;
-  if not Mic185TryParseCalibrationName(ATag.HardwareCalibrationName, lSerial,
-    lRangeIndex, lChannelNumber) then
-    if not Mic185ResolveSerialFromTag(ARegistry, ATag, lSerial) then
-      Exit;
-  if not Mic185LoadCachedCurrentCalibration(ARegistry, lSerial, lChannelIndex,
-    lK, lB, lCalibration) then
-    Exit;
-  Result := lCalibration.Transform(ANominalPowerMa);
-  if SameValue(Result, 0.0, 1E-9) or (Result <> Result) then
-    Result := ANominalPowerMa;
+  Result := RecorderMic185EffectiveCalibratedCurrent(ARegistry, ATag,
+    ANominalPowerMa, False, lCalibrated);
 end;
 
 function RecorderMic185LoadHardwareCalibrationForTag(

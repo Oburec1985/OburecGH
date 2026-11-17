@@ -31,6 +31,7 @@ type
 procedure StartHostAgentRequest(const AHost: string; APort: Word;
   const AToken: string; AAction: TCoordinatorHostAgentAction;
   AOnComplete: TCoordinatorHostAgentResultEvent);
+procedure DetachHostAgentRequests(AOwner: TObject);
 function HostAgentHttpRequest(const AHost: string; APort: Word;
   const AToken, APath: string; APost: Boolean; ATimeoutMs: Cardinal;
   out AResponse: string; out AHttpStatus: Integer;
@@ -41,6 +42,8 @@ implementation
 uses Sockets, Resolve
   {$ifdef unix}, BaseUnix{$endif}
   {$ifdef windows}, WinSock2{$endif};
+
+var gTasks: TList;
 
 function ResolveIPv4(const AHost: string; out AAddress: THostAddr): Boolean;
 var
@@ -70,6 +73,7 @@ var
   lReadSet, lWriteSet: TFDSet;
   lRequest, lRawResponse, lStatusLine: RawByteString;
   lTimeout: TTimeVal;
+  lStarted, lRemaining: QWord;
 {$ifdef unix}
   lFlags: LongInt;
 {$endif}
@@ -169,6 +173,12 @@ begin
       AError := 'Не удалось отправить HTTP-проверку launcher';
       Exit;
     end;
+    lStarted := GetTickCount64;
+    lRawResponse := '';
+    repeat
+    if GetTickCount64 - lStarted >= ATimeoutMs then
+    begin AError := 'Истекло время получения ответа launcher'; Exit end;
+    lRemaining := ATimeoutMs - (GetTickCount64 - lStarted);
     FillChar(lReadSet, SizeOf(lReadSet), 0);
 {$ifdef unix}
     fpFD_Zero(lReadSet);
@@ -178,8 +188,8 @@ begin
     FD_Zero(lReadSet);
     FD_Set(lSocket, lReadSet);
 {$endif}
-    lTimeout.tv_sec := ATimeoutMs div 1000;
-    lTimeout.tv_usec := (ATimeoutMs mod 1000) * 1000;
+    lTimeout.tv_sec := lRemaining div 1000;
+    lTimeout.tv_usec := (lRemaining mod 1000) * 1000;
 {$ifdef unix}
     lResult := fpSelect(lSocket + 1, @lReadSet, nil, nil, @lTimeout);
 {$endif}
@@ -192,12 +202,16 @@ begin
       Exit;
     end;
     lRead := fpRecv(lSocket, @lBuffer[0], SizeOf(lBuffer), 0);
-    if lRead <= 0 then
+    if lRead > 0 then
     begin
-      AError := 'Launcher закрыл соединение без HTTP-ответа';
-      Exit;
+      SetString(lStatusLine, PAnsiChar(@lBuffer[0]), lRead);
+      lRawResponse := lRawResponse + lStatusLine;
+      if Length(lRawResponse) > 65536 then
+      begin AError := 'Слишком большой ответ launcher'; Exit end;
     end;
-    SetString(lRawResponse, PAnsiChar(@lBuffer[0]), lRead);
+    until lRead <= 0;
+    if lRawResponse = '' then
+    begin AError := 'Launcher закрыл соединение без HTTP-ответа'; Exit end;
     Result := Pos('HTTP/', lRawResponse) = 1;
     if not Result then
       AError := 'Launcher вернул некорректный HTTP-ответ';
@@ -262,9 +276,21 @@ end;
 
 procedure TCoordinatorHostAgentTask.Deliver;
 begin
-  if Assigned(fOnComplete) then
-    fOnComplete(Self, fAction, fHost, fResponse, fHttpStatus, fError);
-  Free;
+  gTasks.Remove(Self);
+  try
+    if Assigned(fOnComplete) then
+      fOnComplete(Self, fAction, fHost, fResponse, fHttpStatus, fError);
+  finally Free end;
+end;
+
+procedure DetachHostAgentRequests(AOwner: TObject);
+var I: Integer; lTask: TCoordinatorHostAgentTask;
+begin
+  for I := 0 to gTasks.Count - 1 do
+  begin
+    lTask := TCoordinatorHostAgentTask(gTasks[I]);
+    if TMethod(lTask.fOnComplete).Data = Pointer(AOwner) then lTask.fOnComplete := nil;
+  end;
 end;
 
 procedure StartHostAgentRequest(const AHost: string; APort: Word;
@@ -274,7 +300,12 @@ var lTask: TCoordinatorHostAgentTask;
 begin
   lTask := TCoordinatorHostAgentTask.Create(AHost, APort, AToken, AAction,
     AOnComplete);
-  lTask.Start;
+  gTasks.Add(lTask);
+  try lTask.Start except gTasks.Remove(lTask); lTask.Free; raise end;
 end;
 
+initialization
+  gTasks := TList.Create;
+finalization
+  gTasks.Free;
 end.

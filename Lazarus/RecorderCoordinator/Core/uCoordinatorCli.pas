@@ -11,7 +11,7 @@ implementation
 uses
   Classes, SysUtils, fphttpclient, fpjson, jsonparser, HTTPDefs,
   uCoordinatorModel, uCoordinatorConfig, uCoordinatorHttpServer,
-  uCoordinatorSqlEventStore
+  uCoordinatorSqlEventStore, uCoordinatorHostStore
   {$IFDEF WINDOWS}, Windows{$ENDIF};
 
 procedure CliWriteLine(const AValue: UTF8String; AError: Boolean = False);
@@ -69,6 +69,7 @@ end;
 procedure PrintUsage;
 begin
   CliWriteLine('RecorderCoordinator');
+  CliWriteLine('  --config=<file> selects the shared RCPanel INI for GUI or --serve');
   CliWriteLine('  --serve [--listen=0.0.0.0] [--port=8765]');
   CliWriteLine('  --cli --status [--url=http://127.0.0.1:8765]');
   CliWriteLine('  --cli --list-hosts [--url=http://127.0.0.1:8765]');
@@ -208,7 +209,7 @@ var
 begin
   Result := 1;
   lModel := TCoordinatorModel.Create;
-  lConfig := TCoordinatorConfig.Create(ChangeFileExt(ParamStr(0), '.ini'));
+  lConfig := TCoordinatorConfig.Create(DefaultCoordinatorHostStoreFile);
   lServer := nil;
   lEventStore := nil;
   try

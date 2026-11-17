@@ -10,7 +10,7 @@ unit u3dLclWidget;
 interface
 
 uses
-  Classes, SysUtils, Controls, OpenGLContext, u3dCoreTypes, u3dScene,
+  Classes, SysUtils, Controls, LCLType, OpenGLContext, u3dCoreTypes, u3dScene,
   u3dSceneMath, u3dGeometryMath, u3dContracts, u3dInteractionTypes, u3dInputRouter,
   u3dInteractionDispatcher, u3dGizmo, u3dCameraRotateOverlay,
   u3dLegacySceneLoader, u3dScenePicker, u3dSelection,
@@ -58,11 +58,13 @@ type
     fBackgroundColor: LongWord;
     fDirty: Boolean;
     fOnViewChanged: T3dViewChangedEvent;
+    fOnInputModeChanged: TNotifyEvent;
     fOnSelectionChanged: TNotifyEvent;
     fOnVertexPicked: T3dVertexPickedEvent;
     fOnNodeTransformChanged: T3dNodeTransformChangedEvent;
     fOnInteractionTrace: T3dInteractionTraceEvent;
     fInteractionEnabled: Boolean;
+    fCameraOverlayCtrlOnly, fControlDown: Boolean;
     fSelectedNodeId: QWord;
     fOverlayNodeId: QWord;
     procedure ApplyInput(const AResult: T3dInputResult);
@@ -78,11 +80,14 @@ type
     function LogicalVertexFromNode(ANodeId: QWord; X,Y:Integer): Integer;
     function FindNode(AId: QWord): T3dNode;
     function GetSelectedObjectAxis: T3dGizmoAxis;
+    function GetCameraOverlayVisible: Boolean;
     procedure TranslateNodeWorld(ANode: T3dNode;
       const ANewPosition: T3dVector);
     procedure Trace(const AMessage: string);
     procedure SetInteractionEnabled(AValue: Boolean);
     procedure UpdateInteractionCursor;
+    procedure SetCameraOverlayCtrlOnly(AValue: Boolean);
+    procedure UpdateCameraOverlayVisibility;
   protected
     procedure CancelInteraction;
     procedure Paint; override;
@@ -96,7 +101,10 @@ type
       X, Y: Integer); override;
     function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer;
       MousePos: TPoint): Boolean; override;
+    procedure DoEnter; override;
     procedure DoExit; override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    procedure KeyUp(var Key: Word; Shift: TShiftState); override;
     function ActivateContext: Boolean;
     procedure PresentFrame;
     function RenderWidth: Integer;
@@ -145,6 +153,11 @@ type
     property Scene: T3dScene read fScene;
     property SelectedNodeId: QWord read fSelectedNodeId;
     property SelectedObjectAxis: T3dGizmoAxis read GetSelectedObjectAxis;
+    property InputMode: T3dInputMode read fInputMode;
+    property OnInputModeChanged: TNotifyEvent read fOnInputModeChanged write fOnInputModeChanged;
+    property CameraOverlayVisible: Boolean read GetCameraOverlayVisible;
+    property CameraOverlayCtrlOnly: Boolean read fCameraOverlayCtrlOnly
+      write SetCameraOverlayCtrlOnly;
     property CameraRotationConstraint: T3dCameraRotationConstraint
       read fCameraRotationConstraint write SetCameraRotationConstraint;
     property InteractionEnabled: Boolean read fInteractionEnabled
@@ -343,9 +356,10 @@ end;
 procedure T3dLclWidget.Resize;
 begin
   inherited Resize;
-  if fInputMode = imRotate then
-    fCameraOverlay.Show(Point3d(ClientWidth * 0.5, ClientHeight * 0.5),
-      Max(36, Min(ClientWidth, ClientHeight) * 0.22));
+  UpdateCameraOverlayVisibility;
+  if (fCameraOverlay<>nil) and (fCameraOverlay.State<>crosHidden) then
+    fCameraOverlay.Show(Point3d(ClientWidth*0.5,ClientHeight*0.5),
+      Max(36,Min(ClientWidth,ClientHeight)*0.22));
   MarkDirty;
 end;
 
@@ -364,6 +378,10 @@ begin
   inherited MouseDown(Button, Shift, X, Y);
   if CanFocus then
     SetFocus;
+  if fCameraOverlayCtrlOnly then begin
+    fControlDown:=ssCtrl in Shift;
+    UpdateCameraOverlayVisibility;
+  end;
   if not fInteractionEnabled then
     Exit;
   if Assigned(fOnInteractionTrace) then
@@ -392,7 +410,10 @@ begin
               fCaptureToken := 0;
               MarkDirty;
             end;
-          fOverlayRotateObject := (ssCtrl in Shift) and (SelectedNode<>nil);
+          { Ctrl reveals the camera widget in ctrl-only viewers such as the
+            spectrum plot; it must not turn a selected plot node instead. }
+          fOverlayRotateObject := (not fCameraOverlayCtrlOnly) and
+            (ssCtrl in Shift) and (SelectedNode<>nil);
           if fOverlayRotateObject then
             fOverlayRotateNodeId := SelectedNode.Id
           else
@@ -891,10 +912,63 @@ begin
     MouseCapture := False;
 end;
 
+function T3dLclWidget.GetCameraOverlayVisible: Boolean;
+begin
+  Result:=(fCameraOverlay<>nil) and (fCameraOverlay.State<>crosHidden);
+end;
+
+procedure T3dLclWidget.SetCameraOverlayCtrlOnly(AValue: Boolean);
+begin
+  if fCameraOverlayCtrlOnly=AValue then Exit;
+  fCameraOverlayCtrlOnly:=AValue;
+  UpdateCameraOverlayVisibility;
+end;
+
+procedure T3dLclWidget.UpdateCameraOverlayVisibility;
+begin
+  if fCameraOverlay=nil then Exit;
+  if (fInputMode=imRotate) and
+     (not fCameraOverlayCtrlOnly or (Focused and fControlDown)) then begin
+    if fCameraOverlay.State=crosHidden then
+      fCameraOverlay.Show(Point3d(ClientWidth*0.5,ClientHeight*0.5),
+        Max(36,Min(ClientWidth,ClientHeight)*0.22));
+  end else if fCameraOverlay.State<>crosHidden then
+    fCameraOverlay.Hide;
+  MarkDirty;
+end;
+
+procedure T3dLclWidget.DoEnter;
+begin
+  inherited DoEnter;
+  UpdateCameraOverlayVisibility;
+end;
+
 procedure T3dLclWidget.DoExit;
 begin
+  fControlDown:=False;
   CancelInteraction;
   inherited DoExit;
+  if fCameraOverlayCtrlOnly then UpdateCameraOverlayVisibility;
+end;
+
+procedure T3dLclWidget.KeyDown(var Key: Word; Shift: TShiftState);
+begin
+  inherited KeyDown(Key, Shift);
+  if (Key=VK_CONTROL) or (ssCtrl in Shift) then begin
+    fControlDown:=True;
+    UpdateCameraOverlayVisibility;
+  end;
+end;
+
+procedure T3dLclWidget.KeyUp(var Key: Word; Shift: TShiftState);
+begin
+  inherited KeyUp(Key, Shift);
+  if Key=VK_CONTROL then begin
+    fControlDown:=False;
+    if fCameraOverlayCtrlOnly and (fDispatcher.ActiveContext=ictOverlayPick) then
+      CancelInteraction;
+    UpdateCameraOverlayVisibility;
+  end;
 end;
 
 function T3dLclWidget.Modifiers(AShift:TShiftState): T3dModifiers;
@@ -1062,10 +1136,9 @@ begin
   fInputMode := AMode;
   fInput.Mode := AMode;
   UpdateInteractionCursor;
-  if AMode=imRotate then
-    fCameraOverlay.Show(Point3d(ClientWidth*0.5,ClientHeight*0.5),
-    Max(36,Min(ClientWidth,ClientHeight)*0.22));
+  UpdateCameraOverlayVisibility;
   MarkDirty;
+  if Assigned(fOnInputModeChanged) then fOnInputModeChanged(Self);
 end;
 
 function T3dLclWidget.OrbitCamera: T3dOrbitCamera;

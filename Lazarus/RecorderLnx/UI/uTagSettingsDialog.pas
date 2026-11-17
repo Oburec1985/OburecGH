@@ -27,7 +27,7 @@ uses
   uRecorderDataSources, uRecorderTagSettingsProvider,
   uRecorderCalibrationAddDialog, uRecorderCalibrationPropertiesDialog,
   uRecorderCalibrationListDialog, uRecorderSdbStore, uRecorderSdbSelectDialog,
-  uRecorderStrainCalibrationDialog,
+  uRecorderStrainCalibrationDialog, uRecorderStrainCalibration,
   uRecorderCommandImages, uRcIconIds,
   uRecorderFrequencyGrids, uRecorderUnitManager,
   uRecorderTagCalibrationDialog, uRecorderConfiguredDataSources;
@@ -227,6 +227,11 @@ type
     procedure AssignDownloadFlashIcon(AButton: TSpeedButton);
     /// Обновляет текст и доступность элементов канальной цепочки ГХ.
     procedure UpdateChannelCurveText;
+    procedure UpdateChannelCurveSummary;
+    function ChannelCurveSummary(ATag: TRecorderTag;
+      AEnabled: Boolean): string;
+    function ChannelCalibrationInputUnit(ATag: TRecorderTag;
+      APipelineIndex: Integer): string;
     /// Обновляет подпись аппаратной ГХ, не меняя флаг её применения.
     procedure UpdateHardwareCurveText;
     /// Показывает действия аппаратной ГХ только для поддерживаемых источников.
@@ -260,8 +265,6 @@ type
     /// Возвращает UnitOut последней включённой ступени либо применяемой аппаратной ГХ.
     function TryGetChannelCalibrationOutputUnit(ATag: TRecorderTag;
       out AUnitName: string): Boolean;
-    function TryGetStrainDeviceExcitation(ATag: TRecorderTag;
-      out AExcitation: string): Boolean;
     /// Возвращает последнюю реально применяемую ГХ, задающую выход AutoUnit.
     /// Проверяет наличие применяемой ГХ с определённой выходной единицей.
     function SelectedCalibrationEnabled(ATag: TRecorderTag): Boolean;
@@ -644,26 +647,133 @@ begin
   AButton.ParentShowHint := False;
 end;
 
-procedure TTagSettingsDialog.UpdateChannelCurveText;
+function TTagSettingsDialog.ChannelCalibrationInputUnit(ATag: TRecorderTag;
+  APipelineIndex: Integer): string;
+begin
+  if ATag = nil then Exit('');
+  Result := RecorderCalibrationPipelineInputUnit(ATag,
+    fTagRegistry.Calibrations, ATag.CalibrationNames, APipelineIndex);
+end;
+
+function TTagSettingsDialog.ChannelCurveSummary(ATag: TRecorderTag;
+  AEnabled: Boolean): string;
 var
   I: Integer;
-  lBool: Integer;
+  lCalibration, lTemplate: TRecorderCalibration;
+  lGain, lOffset, lStepGain, lStepOffset, lFactor: Double;
+  lInputUnit, lCurrentUnit, lCoefficient: string;
+  lFirst, lAffine: Boolean;
 begin
-  if fTags.Count = 0 then
-    Exit;
-  fChannelCurveEdit.Text := '';
-  for I := TagAt(0).CalibrationNames.Count - 1 downto 0 do
-    if RecorderCalibrationStepEnabled(TagAt(0).CalibrationNames, I) then
+  Result := '';
+  if ATag = nil then Exit;
+  lGain := 1;
+  lOffset := 0;
+  lFirst := True;
+  lAffine := AEnabled;
+  lInputUnit := '';
+  lCurrentUnit := ChannelCalibrationInputUnit(ATag, 0);
+  for I := 0 to ATag.CalibrationNames.Count - 1 do
+    if RecorderCalibrationStepEnabled(ATag.CalibrationNames, I) then
     begin
-      fChannelCurveEdit.Text := TagAt(0).CalibrationNames[I];
+      Result := ATag.CalibrationNames[I];
+      lTemplate := fTagRegistry.FindCalibrationByName(Result);
+      if lTemplate = nil then
+      begin
+        lAffine := False;
+        Continue;
+      end;
+      lCalibration := RecorderPrepareTagCalibration(ATag, lTemplate, lCurrentUnit);
+      try
+      lFactor := 1;
+      if lFirst then
+      begin
+        lInputUnit := Trim(lCalibration.UnitIn);
+        lCurrentUnit := lInputUnit;
+        lFirst := False;
+      end
+      else if (Trim(lCalibration.UnitIn) <> '') and
+        not SameText(lCurrentUnit, Trim(lCalibration.UnitIn)) and
+        not RecorderUnitManager.TryGetConversionFactor(lCurrentUnit,
+          lCalibration.UnitIn, lFactor) then
+        lAffine := False;
+      { This is a summary of channel stages only: no hardware gain and no
+        source/display-unit conversion. Never estimate a nonlinear gain by
+        sampling the curve at two points. }
+      lStepGain := 1;
+      lStepOffset := 0;
+      case lCalibration.Kind of
+        rckScale: lStepGain := lCalibration.Scale;
+        rckLinear:
+          begin
+            lStepGain := lCalibration.Scale;
+            lStepOffset := lCalibration.Offset;
+          end;
+        rckStrain:
+          begin
+            lAffine := lAffine and (lCalibration.K2 = 0);
+            lStepGain := lCalibration.K1;
+            lStepOffset := lCalibration.Offset;
+          end;
+      else
+        lAffine := False;
+      end;
+      lGain := lStepGain * lFactor * lGain;
+      lOffset := lStepGain * lFactor * lOffset + lStepOffset;
+      if Trim(lCalibration.UnitOut) <> '' then
+        lCurrentUnit := Trim(lCalibration.UnitOut);
+      finally lCalibration.Free; end;
+    end;
+  if (Result = '') or not lAffine or IsNan(lGain) or IsInfinite(lGain) or
+    IsNan(lOffset) or IsInfinite(lOffset) then Exit;
+  lCoefficient := 'K=' + FloatToStrF(lGain, ffGeneral, 10, 0);
+  if (lInputUnit <> '') and (lCurrentUnit <> '') then
+    lCoefficient := lCoefficient + ' ' + lCurrentUnit + '/' + lInputUnit;
+  if lOffset <> 0 then
+  begin
+    lCoefficient := lCoefficient + '; b=' + FloatToStrF(lOffset, ffGeneral, 10, 0);
+    if lCurrentUnit <> '' then lCoefficient := lCoefficient + ' ' + lCurrentUnit;
+  end;
+  Result := Result + ' (' + lCoefficient + ')';
+end;
+
+procedure TTagSettingsDialog.UpdateChannelCurveSummary;
+var
+  I: Integer;
+  lSummary: string;
+  lEnabled: Boolean;
+begin
+  fChannelCurveEdit.Text := '';
+  if fTags.Count = 0 then Exit;
+  for I := 0 to fTags.Count - 1 do
+  begin
+    if fChannelCurveCheck.State = cbGrayed then
+      lEnabled := TagAt(I).ChannelCalibrationEnabled
+    else
+      lEnabled := fChannelCurveCheck.Checked;
+    lSummary := ChannelCurveSummary(TagAt(I), lEnabled);
+    if I = 0 then fChannelCurveEdit.Text := lSummary
+    else if lSummary <> fChannelCurveEdit.Text then
+    begin
+      fChannelCurveEdit.Text := '<разные канальные ГХ>';
       Break;
     end;
+  end;
+  fChannelCurveEdit.Hint := fChannelCurveEdit.Text + LineEnding +
+    'Двойной щелчок — редактировать выбранную ГХ';
+end;
+
+procedure TTagSettingsDialog.UpdateChannelCurveText;
+var
+  lBool: Integer;
+begin
+  if fTags.Count = 0 then Exit;
   lBool := AllChannelCalibrationEnabled;
   fChannelCurveCheck.AllowGrayed := fTags.Count > 1;
   if lBool < 0 then
     fChannelCurveCheck.State := cbGrayed
   else
     fChannelCurveCheck.Checked := lBool > 0;
+  UpdateChannelCurveSummary;
   fChannelCalibrateBtn.Enabled := fTags.Count = 1;
 end;
 
@@ -724,13 +834,6 @@ begin
   finally
     lDraft.Free;
   end;
-end;
-
-function TTagSettingsDialog.TryGetStrainDeviceExcitation(ATag: TRecorderTag;
-  out AExcitation: string): Boolean;
-begin
-  Result := False;
-  AExcitation := '';
 end;
 
 procedure TTagSettingsDialog.UpdateHardwareCurveText;
@@ -805,6 +908,7 @@ begin
   { Внешняя галка — единственное управление всей канальной цепочкой.
     Сразу перестраиваем категорию и текущее значение combo по её состоянию. }
   AutoUnitCheckClick(fAutoUnitCheck);
+  UpdateChannelCurveSummary;
 end;
 
 function TTagSettingsDialog.TagAt(AIndex: Integer): TRecorderTag;
@@ -1816,21 +1920,14 @@ var
   lHardwareChanged: Boolean;
   lChannelChanged: Boolean;
   lRuntimeTransformChanged: Boolean;
+  lSkippedHardwareTags: string;
 begin
+  lSkippedHardwareTags := '';
   { Enter/default-button activation need not move focus out of the combo. }
   if (fTags.Count > 0) and
     not SameText(Trim(fUnitCombo.Text), fPresentedUnitText) and
     (fPendingSourceUnit = '') then
     UnitComboSelect(fUnitCombo);
-  if fNameEdit.Enabled and (Trim(fNameEdit.Text) <> '') then
-  begin
-    lExisting := fTagRegistry.FindByName(Trim(fNameEdit.Text));
-    if (lExisting <> nil) and (lExisting <> TagAt(0)) then
-      raise ERecorderTagError.Create('Tag name already exists: ' + Trim(fNameEdit.Text));
-    if not fTagRegistry.RenameTag(TagAt(0), Trim(fNameEdit.Text)) then
-      raise ERecorderTagError.Create('Invalid tag name');
-  end;
-
   for I := 0 to fTags.Count - 1 do
     begin
       lTag := TagAt(I);
@@ -1840,6 +1937,26 @@ begin
       lPreviousAutoUnit := lTag.AutoUnit;
       lPreviousHardwareEnabled := lTag.HardwareCalibrationEnabled;
       lPreviousChannelEnabled := lTag.ChannelCalibrationEnabled;
+      { Availability must not depend on the current enable flag. The normal
+        FindTagHardwareCalibration getter intentionally returns nil while
+        disabled. A missing assignment is a per-channel skip, not a batch
+        failure and not permission to invent a fallback calibration. }
+      if (fHardwareCurveCheck.State = cbChecked) and
+        (fTagRegistry.FindCalibrationByName(lTag.HardwareCalibrationName) = nil) then
+      begin
+        if lSkippedHardwareTags <> '' then
+          lSkippedHardwareTags := lSkippedHardwareTags + ', ';
+        lSkippedHardwareTags := lSkippedHardwareTags + lTag.Name;
+        Continue;
+      end;
+      if fNameEdit.Enabled and (Trim(fNameEdit.Text) <> '') then
+      begin
+        lExisting := fTagRegistry.FindByName(Trim(fNameEdit.Text));
+        if (lExisting <> nil) and (lExisting <> lTag) then
+          raise ERecorderTagError.Create('Tag name already exists: ' + Trim(fNameEdit.Text));
+        if not fTagRegistry.RenameTag(lTag, Trim(fNameEdit.Text)) then
+          raise ERecorderTagError.Create('Invalid tag name');
+      end;
       lTag.InvalidateCalibrationScale;
       lHardwareChanged := False;
       lChannelChanged := False;
@@ -2011,6 +2128,12 @@ begin
     if lRuntimeTransformChanged and (fDataSources <> nil) then
       fDataSources.RefreshSourceRuntimeTransforms(lTag.SourceId);
   end;
+  if lSkippedHardwareTags <> '' then
+    MessageDlg('Аппаратная ГХ',
+      'Аппаратная ГХ не найдена. Включение пропущено для каналов:' +
+      LineEnding + lSkippedHardwareTags + LineEnding +
+      'Каналы без ГХ оставлены без изменений; остальные обработаны.',
+      mtWarning, [mbOK], 0);
 end;
 
 procedure TTagSettingsDialog.ApplyButtonClick(Sender: TObject);
@@ -2066,6 +2189,7 @@ procedure TTagSettingsDialog.SelectCalibrationButtonClick(Sender: TObject);
 var
   lProvider: IRecorderTagSettingsProvider;
   lState: TRecorderTagSettingsState;
+  lSource: IRecorderDataSource;
 begin
   if fTags.Count <> 1 then
   begin
@@ -2086,11 +2210,16 @@ begin
   end;
 
   if ShowRecorderCalibrationPipelineDialog(Self, fTagRegistry.Calibrations,
-    TagAt(0).CalibrationNames) then
+    TagAt(0).CalibrationNames, TagAt(0)) then
   begin
     TagAt(0).InvalidateCalibrationScale;
     AutoUnitCheckClick(fAutoUnitCheck);
     UpdateChannelCurveText;
+    { Reordering/toggling steps can change an immutable source plan without
+      changing any GX enable flag or editing a shared calibration object. }
+    if Supports(TagAt(0).GetSource, IRecorderDataSource, lSource) then
+      lSource.UpdateScales(TagAt(0))
+    else fTagRegistry.RebuildScales(TagAt(0));
   end;
 end;
 
@@ -2440,11 +2569,11 @@ procedure TTagSettingsDialog.AddCalibrationButtonClick(Sender: TObject);
 var
   lAction: TRecorderCalibrationAddAction;
   lCalibrationName: string;
-  lExcitation: string;
   lKey: string;
   I: Integer;
   lKind: TRecorderCalibrationKind;
   lCalibration: TRecorderCalibration;
+  lEditedCalibration: TRecorderCalibration;
 begin
   if not ShowRecorderCalibrationAddDialog(Self, lKind, lAction) then
     Exit;
@@ -2475,10 +2604,11 @@ begin
 
     if lKind = rckStrain then
     begin
-      if fTags.Count > 0 then
-        TryGetStrainDeviceExcitation(TagAt(0), lExcitation);
-      if not ShowRecorderStrainCalibrationDialog(Self, lCalibration,
-        lExcitation, TagAt(0).UnitName) then Exit;
+      if not ShowRecorderTagStrainCalibrationDialog(Self, TagAt(0), lCalibration,
+        ChannelCalibrationInputUnit(TagAt(0), TagAt(0).CalibrationNames.Count),
+        lEditedCalibration) then Exit;
+      lCalibration.Free;
+      lCalibration := lEditedCalibration;
     end
     else if not ShowRecorderCalibrationPropertiesDialog(Self, lCalibration) then
       Exit;
@@ -2519,7 +2649,6 @@ var
   lDraft: TRecorderCalibration;
   lError: string;
   lExisting: TRecorderCalibration;
-  lExcitation: string;
   lName: string;
   lChoice: TModalResult;
   lSavePrompt: string;
@@ -2551,15 +2680,18 @@ begin
     Exit;
   end;
 
-  lDraft := lCalibration.Clone;
+  lDraft := nil;
   try
-    TryGetStrainDeviceExcitation(TagAt(0), lExcitation);
-    if not (((lDraft.Kind = rckStrain) and
-      ShowRecorderStrainCalibrationDialog(Self, lDraft, lExcitation,
-      TagAt(0).UnitName)) or
-      ((lDraft.Kind <> rckStrain) and
-      ShowRecorderCalibrationPropertiesDialog(Self, lDraft))) then
-      Exit;
+  if lCalibration.Kind = rckStrain then
+  begin
+    if not ShowRecorderTagStrainCalibrationDialog(Self, TagAt(0), lCalibration,
+      ChannelCalibrationInputUnit(TagAt(0), APipelineIndex), lDraft) then Exit;
+  end
+  else
+  begin
+    lDraft := lCalibration.Clone;
+    if not ShowRecorderCalibrationPropertiesDialog(Self, lDraft) then Exit;
+  end;
 
     if Trim(lCalibration.SdbKey) <> '' then
       lSavePrompt := 'Да — обновить исходную ГХ в БДГХ и во всех тегах.'

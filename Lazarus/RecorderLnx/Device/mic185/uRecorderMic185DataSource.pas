@@ -131,8 +131,20 @@ function RecorderMic185SoftBalanceCodeToMv(ASoftBalance: LongInt;
   ARangeIndex: LongWord): Double;
 function RecorderMic185SoftBalanceMvToCode(ASoftBalanceMv: Double;
   ARangeIndex: LongWord): LongInt;
-function RecorderMic185HardBalanceCodeToMv(AHardBalance: LongWord): Double;
-function RecorderMic185HardBalanceMvToCode(AHardBalanceMv: Double): LongWord;
+function RecorderMic185HardwareBalanceValueForTag(ARegistry: TRecorderTagRegistry;
+  ATag: TRecorderTag; ACode: LongWord;
+  const ASettings: TMic185ChannelProgramSettings; const AUnitName: string): Double;
+function RecorderMic185TryHardwareBalanceCodeForTag(ARegistry: TRecorderTagRegistry;
+  ATag: TRecorderTag; AValue: Double;
+  const ASettings: TMic185ChannelProgramSettings; const AUnitName: string;
+  out ACode: LongWord): Boolean;
+function RecorderMic185SoftwareBalanceValueForTag(ARegistry: TRecorderTagRegistry;
+  ATag: TRecorderTag; ACode: Double;
+  const ASettings: TMic185ChannelProgramSettings; const AUnitName: string): Double;
+function RecorderMic185TrySoftwareBalanceCodeForTag(ARegistry: TRecorderTagRegistry;
+  ATag: TRecorderTag; AValue: Double;
+  const ASettings: TMic185ChannelProgramSettings; const AUnitName: string;
+  out ACode: Double): Boolean;
 { Верхняя граница диапазона в выбранной пользователем единице. }
 function RecorderMic185EffectiveRangeMax(
   const ASettings: TMic185ChannelProgramSettings; const AUnitName: string): Double;
@@ -225,6 +237,10 @@ type
     HardwareCalibration: TRecorderCalibration;
     ChannelCalibrations: TRecorderCalibrationArray;
     ChannelConversions: array of Double;
+    { Prepared numeric sensor stages belong to this immutable channel plan;
+      shared SDB templates are never changed or retained as derived drafts. }
+    ChannelPrepared: array of Boolean;
+    ChannelK, ChannelB, ChannelK2: array of Double;
     PowerMa: Double;
     OutputScale: Double;
   end;
@@ -234,7 +250,8 @@ function RecorderMic185ApplyValueTransform(AValueCode: Double;
   const ATransform: TRecorderMic185ValueTransform): Double;
 function RecorderMic185BuildValueTransform(ARegistry: TRecorderTagRegistry;
   ATag: TRecorderTag; const ASettings: TMic185ChannelProgramSettings;
-  AHardwareCalibration: TRecorderCalibration): TRecorderMic185ValueTransform;
+  AHardwareCalibration: TRecorderCalibration;
+  ACachedOnly: Boolean = False): TRecorderMic185ValueTransform;
 function RecorderMic185ResolveHardwareCalibrationForTransform(
   ARegistry: TRecorderTagRegistry; ATag: TRecorderTag): TRecorderCalibration;
 
@@ -302,6 +319,8 @@ type
     function GetUnits(ATag: TRecorderTag): string; override;
     procedure GetUnitNames(ATag: TRecorderTag; AUnitNames: TStrings); override;
     procedure UpdateScales(ATag: TRecorderTag); override;
+    function PrepareCalibration(ATag: TRecorderTag;
+      ADraft: TRecorderCalibration; const AInputUnit: string = ''): Boolean; override;
     function CanSetUnits(ATag: TRecorderTag;
       const AUnitName: string; out AErrorText: string): Boolean; override;
     function SetUnits(ATag: TRecorderTag;
@@ -329,7 +348,7 @@ uses
   uRecorderHardwareLiveDevices, uRecorderMic140Utils, uRecorderMic185Calibration,
   uRecorderProjectFiles, uRecorderHardwareTree, uRecorderNetworkBinding,
   uRecorderDebugLog, uRecorderDeviceConfigSignature, uRecorderFrequencyGrids,
-  uRecorderUnitManager;
+  uRecorderUnitManager, uRecorderStrainCalibration;
 
 const
   CMic185SourcePrefix = 'MIC-185: ';
@@ -845,6 +864,14 @@ begin
   finally
     lConfig.Free;
   end;
+  { Settings are staged in batches. Invalidate cold plans now, but the owning
+    hardware dialog publishes runtime plans only after all channels have been
+    programmed through its existing final refresh. }
+  if ARegistry <> nil then
+    for I := 0 to ARegistry.TagCount - 1 do
+      if SameText(ARegistry.Tags[I].SourceId, ASourceId) and
+        SameMic185Address(ARegistry.Tags[I].Address, AAddress) then
+        ARegistry.Tags[I].InvalidateCalibrationScale;
 end;
 
 function RecorderMic185GetSourceChannelUnitName(ARegistry: TRecorderTagRegistry;
@@ -957,6 +984,7 @@ var
   lConfig: TJSONObject;
   lEntry: TRecorderConfiguredDataSource;
   lIndex: Integer;
+  I: Integer;
 begin
   lEntry := RecorderConfiguredDataSourcesEnsure(ARegistry, ASourceId,
     CMic185ModuleName, APollFrequencyHz);
@@ -972,6 +1000,10 @@ begin
   finally
     lConfig.Free;
   end;
+  if ARegistry <> nil then
+    for I := 0 to ARegistry.TagCount - 1 do
+      if SameText(ARegistry.Tags[I].SourceId, ASourceId) then
+        ARegistry.Tags[I].InvalidateCalibrationScale;
 end;
 
 procedure RecorderMic185GetSourceModuleSettings(ARegistry: TRecorderTagRegistry;
@@ -1462,19 +1494,23 @@ var
   lTemperatureCompensation: Boolean;
   lWasStarted: Boolean;
 
-  procedure ClearAllBalanceCorrections;
+  procedure ClearSelectedBalanceCorrections;
   var
     lIndex: Integer;
+    lChannel: Integer;
   begin
-    for lIndex := 0 to High(lSettings) do
+    for lIndex := 0 to High(AChannelIndices) do
     begin
-      lSettings[lIndex].SoftBalance := 0;
-      lSettings[lIndex].SoftBalanceFine := 0.0;
+      lChannel := AChannelIndices[lIndex];
+      if (lChannel < 0) or (lChannel > High(lSettings)) then Continue;
+      lSettings[lChannel].SoftBalance := 0;
+      lSettings[lChannel].SoftBalanceFine := 0.0;
     end;
-    lModuleSettings.HardBalance := CMic185DefaultHardBalance;
+    if lModuleSettings.HardwareBalanceOn then
+      lModuleSettings.HardBalance := CMic185DefaultHardBalance;
     RecorderMic185Log(Format(
-      'ZeroBalance %s clean setup: DAC=%d, cleared all %d channel balances',
-      [ASourceId, lModuleSettings.HardBalance, Length(lSettings)]));
+      'ZeroBalance %s clean setup: stored DAC=%d, cleared %d selected channel balances',
+      [ASourceId, lModuleSettings.HardBalance, Length(AChannelIndices)]));
   end;
 
   procedure StoreAllChannelBalanceSettings;
@@ -1563,7 +1599,8 @@ var
       previous value makes repeated balance operations drift and a fixed mV
       range incorrectly saturates channels configured for another range. }
     lMeanAdcCode := lMeanAdcCode / lCount;
-    lTargetDacCode := CMic185DefaultHardBalance - Round(lMeanAdcCode / 4.0);
+    lTargetDacCode := CMic185DefaultHardBalance -
+      Round(lMeanAdcCode / CMic185AdcCodesPerDacStep);
     lTargetDacCode := EnsureRange(lTargetDacCode, 0,
       CMic185HardBalanceDacMax - 1);
     lModuleSettings.HardBalance := LongWord(lTargetDacCode);
@@ -1725,7 +1762,7 @@ begin
   lModuleSettings.BalancePortionLength := LongWord(Max(1, Round(lPollHz)));
   lTemperatureCompensation :=
     RecorderMic185GetSourceTemperatureCompensation(ARegistry, ASourceId);
-  ClearAllBalanceCorrections;
+  ClearSelectedBalanceCorrections;
 
   lLiveNative := RecorderMic185FindLiveDevice(lHost, lPort);
   if lLiveNative <> nil then
@@ -1926,25 +1963,6 @@ begin
   else if lCode > CMic185SoftBalanceMaxCode then
     lCode := CMic185SoftBalanceMaxCode;
   Result := LongInt(lCode);
-end;
-
-function RecorderMic185HardBalanceCodeToMv(AHardBalance: LongWord): Double;
-begin
-  Result := (CMic185DefaultHardBalance - Int64(AHardBalance)) *
-    CMic185HardBalanceRangeMv / CMic185DefaultHardBalance;
-end;
-
-function RecorderMic185HardBalanceMvToCode(AHardBalanceMv: Double): LongWord;
-var
-  lCode: Int64;
-begin
-  lCode := Round(CMic185DefaultHardBalance -
-    AHardBalanceMv * CMic185DefaultHardBalance / CMic185HardBalanceRangeMv);
-  if lCode < 0 then
-    lCode := 0
-  else if lCode > CMic185HardBalanceDacMax then
-    lCode := CMic185HardBalanceDacMax;
-  Result := LongWord(lCode);
 end;
 
 function Mic185EffectivePowerMa(
@@ -2234,6 +2252,90 @@ begin
   end;
 end;
 
+function RecorderMic185SoftwareBalanceValueForTag(ARegistry: TRecorderTagRegistry;
+  ATag: TRecorderTag; ACode: Double;
+  const ASettings: TMic185ChannelProgramSettings; const AUnitName: string): Double;
+var
+  lCalibration: TRecorderCalibration;
+  lAdcDelta, lMv, lPowerMa: Double;
+begin
+  { A correction is a difference, never an absolute GX value: its offset cancels.
+    This is the module output boundary, before every channel/sensor GX. }
+  lAdcDelta := ACode;
+  lCalibration := nil;
+  if (ARegistry <> nil) and (ATag <> nil) then
+    lCalibration := RecorderMic185FindRegisteredHardwareCalibrationForRange(
+      ARegistry, ATag, ASettings.MeasRangeIndex);
+  if lCalibration <> nil then
+    lMv := lCalibration.Transform(lAdcDelta) - lCalibration.Transform(0)
+  else
+    lMv := lAdcDelta * RecorderMic185RangeMax(ASettings.MeasRangeIndex) /
+      CMic185NominalAdcFullScale;
+  lPowerMa := RecorderMic185ApplyCachedCurrentCalibration(ARegistry, ATag,
+    Mic185EffectivePowerMa(ASettings));
+  Result := RecorderMic185ConvertValue(lMv, ASettings, AUnitName, nil, lPowerMa);
+end;
+
+function RecorderMic185HardwareBalanceValueForTag(ARegistry: TRecorderTagRegistry;
+  ATag: TRecorderTag; ACode: LongWord;
+  const ASettings: TMic185ChannelProgramSettings; const AUnitName: string): Double;
+begin
+  Result := RecorderMic185SoftwareBalanceValueForTag(ARegistry, ATag,
+    (Int64(ACode) - CMic185DefaultHardBalance) * CMic185AdcCodesPerDacStep,
+    ASettings, AUnitName);
+end;
+
+function RecorderMic185TrySoftwareBalanceCodeForTag(ARegistry: TRecorderTagRegistry;
+  ATag: TRecorderTag; AValue: Double;
+  const ASettings: TMic185ChannelProgramSettings; const AUnitName: string;
+  out ACode: Double): Boolean;
+var
+  lCalibration: TRecorderCalibration;
+  lK, lB, lStep: Double;
+begin
+  ACode := 0;
+  lCalibration := RecorderMic185FindRegisteredHardwareCalibrationForRange(
+    ARegistry, ATag, ASettings.MeasRangeIndex);
+  Result := Mic185TryGetCalibrationLine(lCalibration, lK, lB);
+  if not Result then Exit;
+  lStep := RecorderMic185SoftwareBalanceValueForTag(ARegistry, ATag, 1,
+    ASettings, AUnitName);
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue)) and
+    (not IsNan(lStep)) and (not IsInfinite(lStep)) and (Abs(lStep) > 1E-20);
+  if Result then
+  begin
+    ACode := AValue / lStep;
+    Result := Abs(ACode) <= CMic185SoftBalanceMaxCode;
+  end;
+end;
+
+function RecorderMic185TryHardwareBalanceCodeForTag(ARegistry: TRecorderTagRegistry;
+  ATag: TRecorderTag; AValue: Double;
+  const ASettings: TMic185ChannelProgramSettings; const AUnitName: string;
+  out ACode: LongWord): Boolean;
+var
+  lCalibration: TRecorderCalibration;
+  lK, lB, lStep: Double;
+begin
+  ACode := CMic185DefaultHardBalance;
+  lCalibration := nil;
+  if (ARegistry <> nil) and (ATag <> nil) then
+    lCalibration := RecorderMic185FindRegisteredHardwareCalibrationForRange(
+      ARegistry, ATag, ASettings.MeasRangeIndex);
+  Result := Mic185TryGetCalibrationLine(lCalibration, lK, lB);
+  if not Result then Exit;
+  lStep := RecorderMic185HardwareBalanceValueForTag(ARegistry, ATag,
+    CMic185DefaultHardBalance + 1, ASettings, AUnitName);
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue)) and
+    (not IsNan(lStep)) and (not IsInfinite(lStep)) and (Abs(lStep) > 1E-20);
+  if Result then
+  begin
+    lK := CMic185DefaultHardBalance + AValue / lStep;
+    Result := (lK >= 0) and (lK <= CMic185HardBalanceDacMax - 1);
+    if Result then ACode := LongWord(Round(lK));
+  end;
+end;
+
 procedure Mic185ComposeLine(var AK, AB: Double; AStepK, AStepB: Double);
 begin
   AB := AStepK * AB + AStepB;
@@ -2296,17 +2398,60 @@ begin
   end;
 end;
 
+procedure Mic185PrepareStrainCalibration(ATag: TRecorderTag;
+  ADraft: TRecorderCalibration; const AInputUnit: string;
+  APowerMa: Double; AHasCurrentCalibration: Boolean);
+var
+  lConfig: TRecorderStrainConfig;
+  lInfo: TRecorderUnitInfo;
+  lError: string;
+  lApproximationError: Double;
+begin
+  if (ADraft = nil) or (ADraft.Kind <> rckStrain) then Exit;
+  if Trim(ADraft.ModuleData) = '' then
+  begin
+    if ATag <> nil then ATag.AddCalibrationWarning(
+      'Тензометрическая ГХ не содержит параметров расчёта; применяются сохранённые коэффициенты');
+    Exit;
+  end;
+  lConfig := TRecorderStrainConfig.Create;
+  try
+    lConfig.Load(ADraft.ModuleData);
+    { MIC185 supplies current. Nominal DAC current is corrected by the
+      current GX of THIS channel, independently of the shared sensor GX. }
+    lConfig.ExcitationKind := rsekCurrent;
+    lConfig.ExcitationValue := APowerMa;
+    { Native Ohm output has already divided voltage by actual current.
+      Do not apply that current a second time in the sensor calibration.
+      The incoming unit is the boundary at this step, not necessarily the
+      datasource output when another sensor stage precedes this one. }
+    if RecorderUnitManager.TryGetUnitInfo(AInputUnit, lInfo) and
+      SameText(lInfo.QuantityId, 'resistance') then lConfig.InputUnit := rsiOhm;
+    if not AHasCurrentCalibration and (ATag <> nil) and
+      ((lConfig.InputUnit in [rsiVolt, rsiMilliVolt]) or
+       (lConfig.OutputUnit = rsoMilliVolt)) then
+      ATag.AddCalibrationWarning(
+        'ГХ тока питания канала не найдена или некорректна; используется номинальный ток MIC185');
+    if not RecorderStrainBuildCalibration(lConfig, ADraft,
+      lApproximationError, lError) then
+      raise ERecorderDataSourceError.Create(lError);
+  finally lConfig.Free; end;
+end;
+
 function RecorderMic185BuildValueTransform(ARegistry: TRecorderTagRegistry;
   ATag: TRecorderTag; const ASettings: TMic185ChannelProgramSettings;
-  AHardwareCalibration: TRecorderCalibration): TRecorderMic185ValueTransform;
+  AHardwareCalibration: TRecorderCalibration;
+  ACachedOnly: Boolean): TRecorderMic185ValueTransform;
 var
   I: Integer;
-  lCalibration: TRecorderCalibration;
+  lCalibration, lPrepared: TRecorderCalibration;
   lConversion: Double;
   lCurrentUnit: string;
   lSourceUnit: string;
   lStepB: Double;
   lStepK: Double;
+  lHasCurrentCalibration: Boolean;
+  lStepIndex: Integer;
 begin
   Result.Valid := ATag <> nil;
   if ATag <> nil then ATag.ClearCalibrationWarning;
@@ -2326,6 +2471,10 @@ begin
   Result.HardwareCalibration := AHardwareCalibration;
   SetLength(Result.ChannelCalibrations, 0);
   SetLength(Result.ChannelConversions, 0);
+  SetLength(Result.ChannelPrepared, 0);
+  SetLength(Result.ChannelK, 0);
+  SetLength(Result.ChannelB, 0);
+  SetLength(Result.ChannelK2, 0);
   { A physical source boundary cannot accept uncalibrated codes. Validate the
     plan before acquisition, rather than publish codes labelled as Ohm/mV. }
   if ATag.HardwareCalibrationEnabled and (AHardwareCalibration = nil) then
@@ -2337,16 +2486,15 @@ begin
     Result.Settings.SoftBalanceFine := 0;
     Result.UnitMode := mruMillivolts;
   end;
-  Result.PowerMa := Mic185EffectivePowerMa(ASettings);
-  Result.PowerMa := RecorderMic185ApplyCurrentCalibration(ARegistry, ATag,
-    Result.PowerMa);
+  Result.PowerMa := RecorderMic185EffectiveCalibratedCurrent(ARegistry,
+    ATag, Mic185EffectivePowerMa(ASettings), ACachedOnly, lHasCurrentCalibration);
 
   if Result.HardwareCalibration <> nil then
   begin
-    if Mic185TryGetCalibrationLine(Result.HardwareCalibration, Result.K,
+    { Keep the original hardware stage for the slow path: a later sensor
+      step can make the complete plan nonlinear after this line was folded. }
+    if not Mic185TryGetCalibrationLine(Result.HardwareCalibration, Result.K,
       Result.B) then
-      Result.HardwareCalibration := nil
-    else
       Result.IsLinear := False;
   end;
 
@@ -2369,31 +2517,46 @@ begin
       raise ERecorderDataSourceError.CreateFmt(
         'MIC-185 tag %s: channel calibration "%s" was not found',
         [ATag.Name, ATag.CalibrationNames[I]]);
+    lPrepared := lCalibration.Clone;
+    try
+    Mic185PrepareStrainCalibration(ATag, lPrepared, lCurrentUnit,
+      Result.PowerMa, lHasCurrentCalibration);
     lConversion := 1.0;
     if (Trim(lCurrentUnit) <> '') and
-      (Trim(lCalibration.UnitIn) <> '') and
-      not SameText(Trim(lCurrentUnit), Trim(lCalibration.UnitIn)) and
+      (Trim(lPrepared.UnitIn) <> '') and
+      not SameText(Trim(lCurrentUnit), Trim(lPrepared.UnitIn)) and
       not RecorderUnitManager.TryGetConversionFactor(lCurrentUnit,
-        lCalibration.UnitIn, lConversion) then
+        lPrepared.UnitIn, lConversion) then
     begin
       ATag.AddCalibrationWarning(Format(
         'MIC-185 calibration unit mismatch tag=%s step=%s: %s -> %s; applying numeric GX without unit conversion',
-        [ATag.Name, lCalibration.Name, lCurrentUnit, lCalibration.UnitIn]));
+        [ATag.Name, lPrepared.Name, lCurrentUnit, lPrepared.UnitIn]));
       lConversion := 1.0;
     end;
     SetLength(Result.ChannelCalibrations, Length(Result.ChannelCalibrations) + 1);
     Result.ChannelCalibrations[High(Result.ChannelCalibrations)] := lCalibration;
     SetLength(Result.ChannelConversions, Length(Result.ChannelConversions) + 1);
     Result.ChannelConversions[High(Result.ChannelConversions)] := lConversion;
+    lStepIndex := High(Result.ChannelCalibrations);
+    SetLength(Result.ChannelPrepared, lStepIndex + 1);
+    SetLength(Result.ChannelK, lStepIndex + 1);
+    SetLength(Result.ChannelB, lStepIndex + 1);
+    SetLength(Result.ChannelK2, lStepIndex + 1);
+    Result.ChannelPrepared[lStepIndex] := lPrepared.Kind = rckStrain;
+    Result.ChannelK[lStepIndex] := lPrepared.K1;
+    Result.ChannelB[lStepIndex] := lPrepared.Offset;
+    Result.ChannelK2[lStepIndex] := lPrepared.K2;
     if Result.IsLinear then
     begin
-      if Mic185TryGetCalibrationLine(lCalibration, lStepK, lStepB) then
+      if ((lPrepared.Kind <> rckStrain) or (lPrepared.K2 = 0)) and
+        Mic185TryGetCalibrationLine(lPrepared, lStepK, lStepB) then
         Mic185ComposeLine(Result.K, Result.B, lStepK * lConversion, lStepB)
       else
         Result.IsLinear := False;
     end;
-    if Trim(lCalibration.UnitOut) <> '' then
-      lCurrentUnit := Trim(lCalibration.UnitOut);
+    if Trim(lPrepared.UnitOut) <> '' then
+      lCurrentUnit := Trim(lPrepared.UnitOut);
+    finally lPrepared.Free; end;
   end;
   if not ATag.AutoUnit then
   begin
@@ -2448,7 +2611,10 @@ begin
     begin
       if I <= High(ATransform.ChannelConversions) then
         Result := Result * ATransform.ChannelConversions[I];
-      Result := ATransform.ChannelCalibrations[I].Transform(Result);
+      if (I <= High(ATransform.ChannelPrepared)) and ATransform.ChannelPrepared[I] then
+        Result := ATransform.ChannelB[I] + ATransform.ChannelK[I] * Result +
+          ATransform.ChannelK2[I] * Result * Result
+      else Result := ATransform.ChannelCalibrations[I].Transform(Result);
     end;
   Result := Result * ATransform.OutputScale;
 end;
@@ -3201,6 +3367,27 @@ begin
   if State = dssRunning then RefreshRuntimeTransforms;
 end;
 
+function TRecorderMic185DataSource.PrepareCalibration(ATag: TRecorderTag;
+  ADraft: TRecorderCalibration; const AInputUnit: string): Boolean;
+var
+  lSettings: TMic185ChannelProgramSettings;
+  lPowerMa: Double;
+  lHasCurrentCalibration: Boolean;
+  lInputUnit: string;
+begin
+  Result := False;
+  if (ATag = nil) or (ADraft = nil) or (ADraft.Kind <> rckStrain) then Exit;
+  lSettings.PowerMaCode := RecorderMic185GetSourcePowerMaCode(ATag.OwnerRegistry,
+    ATag.SourceId);
+  lPowerMa := RecorderMic185EffectiveCalibratedCurrent(ATag.OwnerRegistry, ATag,
+    Mic185EffectivePowerMa(lSettings), False, lHasCurrentCalibration);
+  lInputUnit := AInputUnit;
+  if lInputUnit = '' then lInputUnit := GetUnits(ATag);
+  Mic185PrepareStrainCalibration(ATag, ADraft, lInputUnit,
+    lPowerMa, lHasCurrentCalibration);
+  Result := Trim(ADraft.ModuleData) <> '';
+end;
+
 function TRecorderMic185DataSource.ReadState(
   ARegistry: TRecorderTagRegistry; ATag: TRecorderTag;
   out AState: TRecorderTagSettingsState): Boolean;
@@ -3672,7 +3859,7 @@ procedure TRecorderMic185DataSource.BuildRuntimeTransforms(
 var
   I: Integer;
   lCalibration: TRecorderCalibration;
-  lSettings: TMic185ChannelProgramSettings;
+  lSettings, lConfiguredSettings: TMic185ChannelProgramSettings;
   lTag: TRecorderTag;
 begin
   SetLength(ATransforms, Length(fChannelTags));
@@ -3710,6 +3897,9 @@ begin
     if I > High(fRuntimeChannelSettings) then
       Continue;
     lSettings := fRuntimeChannelSettings[I];
+    if RecorderMic185GetSourceChannelMode(Registry, SourceId, lTag.Address,
+      lTag.PollFrequencyHz, lConfiguredSettings) then lSettings := lConfiguredSettings;
+    lSettings.PowerMaCode := RecorderMic185GetSourcePowerMaCode(Registry, SourceId);
     ATransforms[I] := RecorderMic185BuildValueTransform(Registry, lTag,
       lSettings, lCalibration);
   end;
